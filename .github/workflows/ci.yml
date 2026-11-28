@@ -16,7 +16,7 @@ jobs:
   msrv:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@1.85
     - run: cargo build --workspace --lib --no-default-features
     - run: cargo build --workspace --lib
@@ -28,14 +28,14 @@ jobs:
       matrix:
         feature: [ "std", "yaml", "serde", "serde-edits", "alloc", "default", "yaml,serde", "yaml,serde-edits", "musli02", "yaml,musli02" ]
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
     - run: cargo check --workspace --lib --no-default-features --features ${{ matrix.feature }}
 
   test:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
     - run: cargo test --workspace --all-targets --all-features
     - run: cargo test --workspace --all-targets --all-features
@@ -48,7 +48,7 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
@@ -57,7 +57,7 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@nightly
     - run: cargo doc --all-features
       env:
@@ -67,7 +67,7 @@ jobs:
   rustfmt:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: rustfmt

@@ -196,7 +196,7 @@ assert_eq!(
 );
 ```
 
-[`Option::and_then`]: https://doc.rust-lang.org/std/option/enum.Option.html#method.and_then
+[`Option::and_then`]: https://doc.rust-lang.org/core/option/enum.Option.html#method.and_then
 [`ValueMut::as_mapping_mut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html#method.as_mapping_mut
 [`ValueMut::into_mapping_mut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html#method.into_mapping_mut
 [`ValueMut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html
