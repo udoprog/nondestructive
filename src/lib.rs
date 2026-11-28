@@ -197,12 +197,12 @@
 //! ```
 //!
 //! [`Option::and_then`]: https://doc.rust-lang.org/std/option/enum.Option.html#method.and_then
-//! [`ValueMut::as_mapping_mut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html#method.as_mapping_mut
-//! [`ValueMut::into_mapping_mut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html#method.into_mapping_mut
-//! [`ValueMut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html
-//! [Id]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.Id.html
+//! [`ValueMut::as_mapping_mut`]: crate::yaml::ValueMut::as_mapping_mut
+//! [`ValueMut::into_mapping_mut`]: crate::yaml::ValueMut::into_mapping_mut
+//! [`ValueMut`]: crate::yaml::ValueMut
+//! [Id]: crate::yaml::Id
 //! [`serde`]: https://docs.rs/serde
-//! [yaml]: https://docs.rs/nondestructive/latest/nondestructive/yaml/index.html
+//! [yaml]: crate::yaml
 
 #![deny(missing_docs)]
 #![allow(clippy::module_inception)]
