@@ -196,7 +196,7 @@
 //! # Ok::<_, anyhow::Error>(())
 //! ```
 //!
-//! [`Option::and_then`]: https://doc.rust-lang.org/std/option/enum.Option.html#method.and_then
+//! [`Option::and_then`]: Option::and_then
 //! [`ValueMut::as_mapping_mut`]: crate::yaml::ValueMut::as_mapping_mut
 //! [`ValueMut::into_mapping_mut`]: crate::yaml::ValueMut::into_mapping_mut
 //! [`ValueMut`]: crate::yaml::ValueMut

@@ -197,9 +197,9 @@ assert_eq!(
 ```
 
 [`Option::and_then`]: https://doc.rust-lang.org/std/option/enum.Option.html#method.and_then
-[`ValueMut::as_mapping_mut`]: https://docs.rs/nondestructive/0.0.29/nondestructive/yaml/struct.ValueMut.html#method.as_mapping_mut
-[`ValueMut::into_mapping_mut`]: https://docs.rs/nondestructive/0.0.29/nondestructive/yaml/struct.ValueMut.html#method.into_mapping_mut
-[`ValueMut`]: https://docs.rs/nondestructive/0.0.29/nondestructive/yaml/struct.ValueMut.html
-[Id]: https://docs.rs/nondestructive/0.0.29/nondestructive/yaml/struct.Id.html
+[`ValueMut::as_mapping_mut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html#method.as_mapping_mut
+[`ValueMut::into_mapping_mut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html#method.into_mapping_mut
+[`ValueMut`]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.ValueMut.html
+[Id]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.Id.html
 [`serde`]: https://docs.rs/serde
-[yaml]: https://docs.rs/nondestructive/0.0.29/nondestructive/yaml/index.html
+[yaml]: https://docs.rs/nondestructive/latest/nondestructive/yaml/index.html
