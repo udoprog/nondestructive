@@ -21,6 +21,7 @@ jobs:
     - run: cargo build --workspace --lib --no-default-features
     - run: cargo build --workspace --lib
     - run: cargo build --workspace --lib --features musli02
+    - run: cargo build --workspace --lib --all-features
 
   feature:
     runs-on: ubuntu-latest
