@@ -261,7 +261,8 @@ impl<'a> MappingMut<'a> {
             return id;
         }
 
-        let kind = raw::key_kind(self.data.str(key));
+        let flow = self.data.is_flow(self.id);
+        let kind = raw::key_kind(self.data.str(key), flow);
         let key = raw::String::new(kind, key, key);
 
         let mapping = self.data.mapping(self.id);
@@ -358,7 +359,8 @@ impl<'a> MappingMut<'a> {
             return id;
         }
 
-        let kind = raw::key_kind(self.data.str(key));
+        let flow = self.data.is_flow(self.id);
+        let kind = raw::key_kind(self.data.str(key), flow);
         let key = raw::String::new(kind, key, key);
 
         let mapping = self.data.mapping(self.id);
@@ -886,7 +888,8 @@ impl<'a> MappingMut<'a> {
         K: AsRef<[u8]>,
         S: AsRef<str>,
     {
-        let string = new_string(self.data, string);
+        let flow = self.data.is_flow(self.id);
+        let string = new_string(self.data, string, flow);
         self.inner_insert(key.as_ref(), Separator::Auto, string);
     }
 
@@ -930,7 +933,8 @@ impl<'a> MappingMut<'a> {
         K: AsRef<[u8]>,
         S: AsRef<str>,
     {
-        let string = new_string(self.data, string);
+        let flow = self.data.is_flow(self.id);
+        let string = new_string(self.data, string, flow);
         self.inner_insert_at(index, key.as_ref(), Separator::Auto, string);
     }
 

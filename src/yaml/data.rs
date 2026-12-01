@@ -312,6 +312,29 @@ impl Data {
         self.str(self.layout(id).prefix)
     }
 
+    /// Test whether `id` is a flow collection or nested inside one.
+    pub(crate) fn is_flow(&self, id: Id) -> bool {
+        let mut current = Some(id);
+
+        while let Some(id) = current {
+            let (raw, layout) = self.pair(id);
+
+            match raw {
+                raw::Raw::Mapping(raw::Mapping {
+                    kind: raw::MappingKind::Inline { .. },
+                    ..
+                })
+                | raw::Raw::Sequence(raw::Sequence {
+                    kind: raw::SequenceKind::Inline { .. },
+                    ..
+                }) => return true,
+                _ => current = layout.parent,
+            }
+        }
+
+        false
+    }
+
     #[inline]
     pub(crate) fn pair(&self, id: Id) -> (&raw::Raw, &raw::Layout) {
         if let Some(raw) = self.slab.get(id.get()) {

@@ -34,7 +34,9 @@ pub(super) const QUOTED: &[(&str, &str)] = &[
     ("...", "'...'"),
     ("[x]", "'[x]'"),
     ("{x}", "'{x}'"),
-    ("a, b", "'a, b'"),
+    (",a", "',a'"),
+    ("]x", "']x'"),
+    ("}x", "'}x'"),
     ("a #b", "'a #b'"),
     ("a: b", "'a: b'"),
     ("a:", "'a:'"),
@@ -62,6 +64,23 @@ pub(super) const QUOTED: &[(&str, &str)] = &[
     ("c1\u{80}", "\"c1\\x80\""),
     ("ls\u{2028}", "\"ls\\L\""),
     ("\u{feff}bom", "\"\\uFEFFbom\""),
+];
+
+/// Strings that stay bare in block context, but must be quoted in flow context.
+pub(super) const FLOW_QUOTED: &[(&str, &str)] = &[
+    ("a, b", "'a, b'"),
+    ("a,b", "'a,b'"),
+    ("a,", "'a,'"),
+    ("a[0]", "'a[0]'"),
+    ("a{b}", "'a{b}'"),
+    (
+        "${{ github.workflow }}-${{ github.ref }}",
+        "'${{ github.workflow }}-${{ github.ref }}'",
+    ),
+    ("a:, b", "'a:, b'"),
+    ("-,", "'-,'"),
+    ("-[x]", "'-[x]'"),
+    ("-{x}", "'-{x}'"),
 ];
 
 /// Strings that stay bare.
@@ -126,8 +145,9 @@ fn own_str(text: &str) -> Result<String> {
 }
 
 /// Write `string` into each kind of container and check that it reads back
-/// unchanged through both parsers.
-fn round_trip(string: &str) -> Result<String> {
+/// unchanged through both parsers. Returns the formatted value in block and
+/// flow contexts.
+fn round_trip(string: &str) -> Result<(String, String)> {
     let mut outputs = std::vec::Vec::new();
 
     for input in ["k: v", "{k: v}", "- v", "[v]", "v"] {
@@ -151,33 +171,55 @@ fn round_trip(string: &str) -> Result<String> {
         outputs.push(doc.to_string());
     }
 
-    let mut doc = yaml::from_slice("k: v")?;
-    let mut mapping = doc.as_mut().into_mapping_mut().context("mapping")?;
-    mapping.remove("k");
-    mapping.insert_string("k", string);
-    outputs.push(doc.to_string());
+    for input in ["k: v", "{k: v}"] {
+        let mut doc = yaml::from_slice(input)?;
+        let mut mapping = doc.as_mut().into_mapping_mut().context("mapping")?;
+        mapping.remove("k");
+        mapping.insert_string("k", string);
+        outputs.push(doc.to_string());
+    }
 
-    let mut doc = yaml::from_slice("- v")?;
-    let mut sequence = doc.as_mut().into_sequence_mut().context("sequence")?;
-    sequence.push_string(string);
-    outputs.push(doc.to_string());
+    for input in ["- v", "[v]"] {
+        let mut doc = yaml::from_slice(input)?;
+        let mut sequence = doc.as_mut().into_sequence_mut().context("sequence")?;
+        sequence.push_string(string);
+        outputs.push(doc.to_string());
+    }
 
     for text in &outputs {
         assert_eq!(serde_yaml_str(text)?, string, "serde_yaml reading {text:?}");
         assert_eq!(own_str(text)?, string, "nondestructive reading {text:?}");
     }
 
-    let text = &outputs[0];
-    Ok(text
+    let block = outputs[0]
         .strip_prefix("k: ")
-        .context("missing prefix")?
-        .to_string())
+        .context("missing block prefix")?
+        .to_string();
+    let flow = outputs[1]
+        .strip_prefix("{k: ")
+        .and_then(|s| s.strip_suffix('}'))
+        .context("missing flow wrapper")?
+        .to_string();
+    Ok((block, flow))
 }
 
 #[test]
 fn quoted() -> Result<()> {
     for &(string, expected) in QUOTED {
-        assert_eq!(round_trip(string)?, expected, "output for {string:?}");
+        let (block, flow) = round_trip(string)?;
+        assert_eq!(block, expected, "block output for {string:?}");
+        assert_eq!(flow, expected, "flow output for {string:?}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn flow_quoted() -> Result<()> {
+    for &(string, expected) in FLOW_QUOTED {
+        let (block, flow) = round_trip(string)?;
+        assert_eq!(block, string, "block output for {string:?}");
+        assert_eq!(flow, expected, "flow output for {string:?}");
     }
 
     Ok(())
@@ -186,7 +228,9 @@ fn quoted() -> Result<()> {
 #[test]
 fn bare() -> Result<()> {
     for &string in BARE {
-        assert_eq!(round_trip(string)?, string, "output for {string:?}");
+        let (block, flow) = round_trip(string)?;
+        assert_eq!(block, string, "block output for {string:?}");
+        assert_eq!(flow, string, "flow output for {string:?}");
     }
 
     Ok(())

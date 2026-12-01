@@ -40,11 +40,11 @@ pub(crate) fn new_bool(data: &mut Data, value: bool) -> Raw {
 }
 
 /// Construct a raw kind associated with a string.
-pub(crate) fn new_string<S>(data: &mut Data, string: S) -> Raw
+pub(crate) fn new_string<S>(data: &mut Data, string: S, flow: bool) -> Raw
 where
     S: AsRef<str>,
 {
-    let kind = RawStringKind::detect(string.as_ref());
+    let kind = RawStringKind::detect(string.as_ref(), flow);
     let string = data.insert_str(string.as_ref());
     Raw::String(String::new(kind, string, string))
 }
@@ -738,10 +738,10 @@ impl RawStringKind {
     /// [`Bare`]: RawStringKind::Bare
     /// [`Single`]: RawStringKind::Single
     /// [`Double`]: RawStringKind::Double
-    pub(crate) fn detect(string: &str) -> RawStringKind {
+    pub(crate) fn detect(string: &str, flow: bool) -> RawStringKind {
         if string.chars().any(|c| needs_escape(c) || c == '\'') {
             RawStringKind::Double
-        } else if is_plain_safe(string) {
+        } else if is_plain_safe(string, flow) {
             RawStringKind::Bare
         } else {
             RawStringKind::Single
@@ -754,9 +754,9 @@ impl RawStringKind {
 /// Keys follow the same rules as values through [`RawStringKind::detect`],
 /// which already quotes strings starting with `?` or containing `": "`. Keys
 /// that are not valid UTF-8 are written bare.
-pub(crate) fn key_kind(key: &[u8]) -> RawStringKind {
+pub(crate) fn key_kind(key: &[u8], flow: bool) -> RawStringKind {
     match core::str::from_utf8(key) {
-        Ok(key) => RawStringKind::detect(key),
+        Ok(key) => RawStringKind::detect(key, flow),
         Err(..) => RawStringKind::Bare,
     }
 }
@@ -773,15 +773,15 @@ fn needs_escape(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}')
 }
 
-/// Whether `string` can be written as a plain scalar in any block or flow
-/// context and read back as the same string, both by this crate and by
-/// libyaml.
+/// Whether `string` can be written as a plain scalar in the given context
+/// (`flow` for inside a flow collection, `false` for block context) and read
+/// back as the same string, both by this crate and by libyaml.
 ///
 /// This excludes strings that would resolve to null, a boolean or a number,
 /// are empty or have surrounding whitespace, start with an indicator or a
-/// document marker, contain a flow indicator, `": "` or `" #"`, end with `:`,
-/// or contain a character that needs escaping.
-pub(crate) fn is_plain_safe(string: &str) -> bool {
+/// document marker, contain `": "` or `" #"`, end with `:`, contain a flow
+/// indicator when `flow` is true, or contain a character that needs escaping.
+pub(crate) fn is_plain_safe(string: &str, flow: bool) -> bool {
     let bytes = string.as_bytes();
 
     let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) else {
@@ -790,6 +790,7 @@ pub(crate) fn is_plain_safe(string: &str) -> bool {
 
     if matches!(first, b' ' | b'?' | b':' | b'#' | b'&' | b'*' | b'!' | b'|')
         || matches!(first, b'>' | b'\'' | b'"' | b'%' | b'@' | b'`')
+        || matches!(first, b',' | b'[' | b']' | b'{' | b'}')
         || matches!(last, b' ' | b':')
         || matches!(bytes, [b'-', b' ', ..] | [b'-'])
         || bytes.starts_with(b"---")
@@ -798,9 +799,10 @@ pub(crate) fn is_plain_safe(string: &str) -> bool {
         return false;
     }
 
-    if bytes
-        .iter()
-        .any(|b| matches!(b, b',' | b'[' | b']' | b'{' | b'}'))
+    if (flow
+        && bytes
+            .iter()
+            .any(|b| matches!(b, b',' | b'[' | b']' | b'{' | b'}')))
         || string.contains(": ")
         || string.contains(" #")
         || string.chars().any(needs_escape)

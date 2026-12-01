@@ -800,7 +800,8 @@ impl<'a> SequenceMut<'a> {
     where
         S: AsRef<str>,
     {
-        let string = raw::new_string(self.data, string);
+        let flow = self.data.is_flow(self.id);
+        let string = raw::new_string(self.data, string, flow);
         self.inner_push(Separator::Auto, string);
     }
 
@@ -839,7 +840,8 @@ impl<'a> SequenceMut<'a> {
     where
         S: AsRef<str>,
     {
-        let string = raw::new_string(self.data, string);
+        let flow = self.data.is_flow(self.id);
+        let string = raw::new_string(self.data, string, flow);
         self.inner_insert(index, Separator::Auto, string);
     }
 

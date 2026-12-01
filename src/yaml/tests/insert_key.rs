@@ -5,7 +5,7 @@ use anyhow::{bail, Context, Result};
 
 use crate::yaml;
 
-use super::set_string::{BARE, QUOTED};
+use super::set_string::{BARE, FLOW_QUOTED, QUOTED};
 
 /// Keys from the original report, inserted into `a: 1`.
 const REPORTED: &[(&str, &str)] = &[
@@ -20,8 +20,9 @@ const REPORTED: &[(&str, &str)] = &[
 ];
 
 /// Insert `key` into each kind of mapping and check that both parsers read
-/// it back as a string key holding the inserted value.
-fn round_trip(key: &str) -> Result<String> {
+/// it back as a string key holding the inserted value. Returns the formatted
+/// key in block and flow contexts.
+fn round_trip(key: &str) -> Result<(String, String)> {
     let mut outputs = std::vec::Vec::new();
 
     for input in ["a: 1", "{a: 1}", "{}", "a:\n  b: 1"] {
@@ -52,18 +53,25 @@ fn round_trip(key: &str) -> Result<String> {
         );
     }
 
-    let text = &outputs[0];
-    Ok(text
+    let block = outputs[0]
         .strip_prefix("a: 1\n")
         .and_then(|rest| rest.strip_suffix(": 2"))
-        .with_context(|| format!("unexpected output {text:?}"))?
-        .to_string())
+        .with_context(|| format!("unexpected block output {:?}", outputs[0]))?
+        .to_string();
+    let flow = outputs[1]
+        .strip_prefix("{a: 1, ")
+        .and_then(|rest| rest.strip_suffix(": 2}"))
+        .with_context(|| format!("unexpected flow output {:?}", outputs[1]))?
+        .to_string();
+    Ok((block, flow))
 }
 
 #[test]
 fn reported() -> Result<()> {
     for &(key, expected) in REPORTED {
-        assert_eq!(round_trip(key)?, expected, "output for {key:?}");
+        let (block, flow) = round_trip(key)?;
+        assert_eq!(block, expected, "block output for {key:?}");
+        assert_eq!(flow, expected, "flow output for {key:?}");
     }
 
     Ok(())
@@ -72,7 +80,20 @@ fn reported() -> Result<()> {
 #[test]
 fn quoted() -> Result<()> {
     for &(key, expected) in QUOTED {
-        assert_eq!(round_trip(key)?, expected, "output for {key:?}");
+        let (block, flow) = round_trip(key)?;
+        assert_eq!(block, expected, "block output for {key:?}");
+        assert_eq!(flow, expected, "flow output for {key:?}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn flow_quoted() -> Result<()> {
+    for &(key, expected) in FLOW_QUOTED {
+        let (block, flow) = round_trip(key)?;
+        assert_eq!(block, key, "block output for {key:?}");
+        assert_eq!(flow, expected, "flow output for {key:?}");
     }
 
     Ok(())
@@ -81,7 +102,9 @@ fn quoted() -> Result<()> {
 #[test]
 fn bare() -> Result<()> {
     for &key in BARE {
-        assert_eq!(round_trip(key)?, key, "output for {key:?}");
+        let (block, flow) = round_trip(key)?;
+        assert_eq!(block, key, "block output for {key:?}");
+        assert_eq!(flow, key, "flow output for {key:?}");
     }
 
     Ok(())

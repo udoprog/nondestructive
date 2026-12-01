@@ -434,10 +434,10 @@ impl<'a> ValueMut<'a> {
     ///     `True`, `-1`, `.5`, `1e3`, `0x1F`, `.inf` or `.nan`, or starts like
     ///     one with an optional sign followed by a digit or by `.` and a
     ///     digit, such as `1st` or `007`,
-    ///   * starts with an indicator: one of ``? : # & * ! | > ' " % @ ` ``,
+    ///   * starts with an indicator: one of ``? : # & * ! | > ' " % @ ` , [ ] { }``,
     ///     `-` followed by a space or nothing, `---` or `...`,
-    ///   * contains a flow indicator (one of `, [ ] { }`), `": "` or `" #"`, or
-    ///     ends with `:`.
+    ///   * contains `": "` or `" #"`, ends with `:`, or (when inside a flow
+    ///     collection) contains a flow indicator (one of `, [ ] { }`).
     /// * Otherwise, [`StringKind::Bare`] is used. A `:` or `#` that is not
     ///   covered above, such as in `a:b`, `rust@1.65` or `a#b`, is left bare.
     ///
@@ -488,7 +488,8 @@ impl<'a> ValueMut<'a> {
     where
         S: AsRef<str>,
     {
-        let value = raw::new_string(self.data, string);
+        let flow = self.data.is_flow(self.id);
+        let value = raw::new_string(self.data, string, flow);
         self.data.replace(self.id, value);
     }
 
