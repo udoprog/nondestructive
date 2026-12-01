@@ -12,6 +12,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
 jobs:
   msrv:
     runs-on: ubuntu-latest
@@ -53,7 +57,7 @@ jobs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: clippy
-    - run: cargo clippy --workspace --all-features --all-targets -- -D warnings -D clippy::pedantic
+    - run: cargo clippy --workspace --all-features --all-targets -- -D clippy::pedantic
 
   docs:
     runs-on: ubuntu-latest
