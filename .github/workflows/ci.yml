@@ -22,10 +22,17 @@ jobs:
     steps:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@1.85
-    - run: cargo build --workspace --lib --no-default-features
-    - run: cargo build --workspace --lib
-    - run: cargo build --workspace --lib --features musli02
     - run: cargo build --workspace --lib --all-features
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - run: cargo check --workspace --lib
+    - run: cargo check --workspace --lib --all-features
+    - run: cargo check --workspace --lib --no-default-features
+    - run: cargo build --workspace --lib --no-default-features --features musli02
 
   feature:
     runs-on: ubuntu-latest
