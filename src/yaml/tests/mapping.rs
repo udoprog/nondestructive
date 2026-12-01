@@ -301,3 +301,139 @@ fn non_utf8_key_lookup() -> Result<()> {
     assert_eq!(doc.to_string(), "one: 1");
     Ok(())
 }
+
+/// Insert `x: 0` at `index` into the root mapping of `input`, check the output
+/// and that it reads back with `x` at `index`.
+fn insert_at_case(input: &str, index: usize, expected: &str) -> Result<()> {
+    let mut doc = yaml::from_slice(input)?;
+    let mut root = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    let before = root
+        .as_ref()
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<alloc::vec::Vec<_>>();
+    root.insert_u32_at(index, "x", 0);
+    assert_eq!(doc.to_string(), expected, "insert {index} into {input:?}");
+
+    let doc = yaml::from_slice(expected)?;
+    let root = doc.as_ref().as_mapping().context("not a mapping")?;
+    let mut after = root
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<alloc::vec::Vec<_>>();
+    assert_eq!(after.remove(index), ("x".to_string(), "0".to_string()));
+    assert_eq!(after, before);
+    Ok(())
+}
+
+#[test]
+fn insert_at_block() -> Result<()> {
+    let input = "\na: 1\nb: 2\nc: 3\n";
+    insert_at_case(input, 0, "\nx: 0\na: 1\nb: 2\nc: 3\n")?;
+    insert_at_case(input, 1, "\na: 1\nx: 0\nb: 2\nc: 3\n")?;
+    insert_at_case(input, 3, "\na: 1\nb: 2\nc: 3\nx: 0\n")?;
+
+    insert_at_case("a: 1\n", 0, "x: 0\na: 1\n")?;
+    insert_at_case("a: 1\r\nb: 2\r\n", 1, "a: 1\r\nx: 0\r\nb: 2\r\n")?;
+    insert_at_case("a: 1\r\nb: 2\r\n", 0, "x: 0\r\na: 1\r\nb: 2\r\n")?;
+
+    let input = "key:\n  a: 1\n  # about b\n  b: 2\n";
+    let mut doc = yaml::from_slice(input)?;
+    let mut root = doc.as_mut().into_mapping_mut().context("mapping")?;
+    let mut inner = root
+        .get_mut("key")
+        .and_then(yaml::ValueMut::into_mapping_mut)
+        .context("inner mapping")?;
+    inner.insert_u32_at(0, "first", 0);
+    inner.insert_u32_at(2, "mid", 1);
+    inner.insert_u32_at(4, "last", 3);
+    assert_eq!(
+        doc.to_string(),
+        "key:\n  first: 0\n  a: 1\n  mid: 1\n  # about b\n  b: 2\n  last: 3\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn insert_at_block_comments() -> Result<()> {
+    let input = "# head\na: 1 # one\n\n# about b\nb: 2\n";
+    insert_at_case(input, 0, "# head\nx: 0\na: 1 # one\n\n# about b\nb: 2\n")?;
+    insert_at_case(input, 1, "# head\na: 1 # one\nx: 0\n\n# about b\nb: 2\n")?;
+    insert_at_case(input, 2, "# head\na: 1 # one\n\n# about b\nb: 2\nx: 0\n")?;
+    Ok(())
+}
+
+#[test]
+fn insert_at_nested_mapping() -> Result<()> {
+    let input = "name: CI\non:\n  push: {}\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n";
+    let mut doc = yaml::from_slice(input)?;
+    let mut root = doc.as_mut().into_mapping_mut().context("mapping")?;
+    let index = root
+        .as_ref()
+        .iter()
+        .position(|(k, _)| k == "jobs")
+        .context("missing jobs")?;
+    let mut env = root
+        .insert_at(index, "env", yaml::Separator::Auto)
+        .make_mapping();
+    env.insert_string("RUSTFLAGS", "-D warnings");
+    env.insert_string("RUSTDOCFLAGS", "-D warnings");
+
+    assert_eq!(
+        doc.to_string(),
+        "name: CI\non:\n  push: {}\nenv:\n  RUSTFLAGS: -D warnings\n  RUSTDOCFLAGS: -D warnings\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn insert_at_existing_key_replaces_in_place() -> Result<()> {
+    let mut doc = yaml::from_slice("a: 1\nb: 2\nc: 3\n")?;
+    let mut root = doc.as_mut().into_mapping_mut().context("mapping")?;
+    root.insert_u32_at(0, "c", 30);
+    assert_eq!(doc.to_string(), "a: 1\nb: 2\nc: 30\n");
+    Ok(())
+}
+
+#[test]
+fn insert_at_flow() -> Result<()> {
+    let input = "{a: 1, b: 2, c: 3}";
+    insert_at_case(input, 0, "{x: 0, a: 1, b: 2, c: 3}")?;
+    insert_at_case(input, 1, "{a: 1, x: 0, b: 2, c: 3}")?;
+    insert_at_case(input, 3, "{a: 1, b: 2, c: 3, x: 0}")?;
+
+    insert_at_case("{a: 1,b: 2}", 0, "{x: 0,a: 1,b: 2}")?;
+    insert_at_case("{a: 1,b: 2}", 1, "{a: 1,x: 0,b: 2}")?;
+    insert_at_case("{ a: 1 , b: 2 }", 0, "{ x: 0 , a: 1 , b: 2 }")?;
+    insert_at_case("{ a: 1 , b: 2 }", 1, "{ a: 1 , x: 0 , b: 2 }")?;
+    insert_at_case("{ a: 1 , b: 2 }", 2, "{ a: 1 , b: 2, x: 0 }")?;
+    insert_at_case("{a: 1}", 0, "{x: 0, a: 1}")?;
+    insert_at_case("{ a: 1 }", 0, "{ x: 0, a: 1 }")?;
+    insert_at_case("{a: 1, b: 2,}", 0, "{x: 0, a: 1, b: 2,}")?;
+    insert_at_case("{a: 1, b: 2,}", 2, "{a: 1, b: 2, x: 0,}")?;
+    insert_at_case("{a: 1 ,}", 0, "{x: 0 , a: 1 ,}")?;
+    insert_at_case("{a: 1, # c\n b: 2}", 1, "{a: 1, # c\n x: 0,\n b: 2}")?;
+    Ok(())
+}
+
+#[test]
+fn insert_at_flow_multiline() -> Result<()> {
+    let input = "{\n  a: 1,\n  # about b\n  b: 2,\n}";
+    insert_at_case(input, 0, "{\n  x: 0,\n  a: 1,\n  # about b\n  b: 2,\n}")?;
+    insert_at_case(input, 1, "{\n  a: 1,\n  x: 0,\n  # about b\n  b: 2,\n}")?;
+    insert_at_case(input, 2, "{\n  a: 1,\n  # about b\n  b: 2,\n  x: 0,\n}")?;
+
+    let input = "{ # first\n  a: 1,\n  b: 2\n}";
+    insert_at_case(input, 0, "{ # first\n  x: 0,\n  a: 1,\n  b: 2\n}")?;
+    insert_at_case(input, 1, "{ # first\n  a: 1,\n  x: 0,\n  b: 2\n}")?;
+    insert_at_case(input, 2, "{ # first\n  a: 1,\n  b: 2,\n  x: 0\n}")?;
+    Ok(())
+}
+
+#[test]
+#[should_panic = "insertion index (is 2) should be <= len (is 1)"]
+fn insert_at_out_of_bounds() {
+    let mut doc = yaml::from_slice("{a: 1}").unwrap();
+    let mut root = doc.as_mut().into_mapping_mut().unwrap();
+    root.insert_bool_at(2, "b", true);
+}

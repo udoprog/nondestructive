@@ -53,7 +53,7 @@ pub struct MappingMut<'a> {
 }
 
 macro_rules! insert_float {
-    ($name:ident, $ty:ty, $string:literal, $lit:literal, $hint:ident) => {
+    ($name:ident, $at:ident, $ty:ty, $string:literal, $lit:literal, $hint:ident) => {
         #[doc = concat!("Insert the value as a ", $string, ".")]
         ///
         /// # Examples
@@ -91,11 +91,58 @@ macro_rules! insert_float {
             let value = Raw::Number(raw::Number::new(number, crate::yaml::serde_hint::$hint));
             self.inner_insert(key.as_ref(), Separator::Auto, value);
         }
+
+        #[doc = concat!("Insert the value as a ", $string, " at `index`, shifting later items.")]
+        ///
+        /// If `key` is already present in the mapping, its value is replaced in
+        /// place.
+        ///
+        /// # Panics
+        ///
+        /// Panics if `index` is greater than the length of the mapping.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::yaml;
+        ///
+        /// let mut doc = yaml::from_slice(
+        ///     r"
+        ///     number1: 10
+        ///     number3: 30
+        ///     "
+        /// )?;
+        ///
+        /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+        #[doc = concat!("value.", stringify!($at), "(1, \"number2\", ", stringify!($lit), ");")]
+        ///
+        /// assert_eq!(
+        ///     doc.to_string(),
+        ///     r"
+        ///     number1: 10
+        #[doc = concat!("    number2: ", stringify!($lit))]
+        ///     number3: 30
+        ///     "
+        /// );
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
+        pub fn $at<K>(&mut self, index: usize, key: K, value: $ty)
+        where
+            K: AsRef<[u8]>,
+        {
+            let mut buffer = ryu::Buffer::new();
+            let number = self
+                .data
+                .insert_str(crate::yaml::value_mut::format_float(&mut buffer, value));
+            let value = Raw::Number(raw::Number::new(number, crate::yaml::serde_hint::$hint));
+            self.inner_insert_at(index, key.as_ref(), Separator::Auto, value);
+        }
     };
 }
 
 macro_rules! insert_number {
-    ($name:ident, $ty:ty, $string:literal, $lit:literal, $hint:ident) => {
+    ($name:ident, $at:ident, $ty:ty, $string:literal, $lit:literal, $hint:ident) => {
         #[doc = concat!("Insert the value as a ", $string, ".")]
         ///
         /// # Examples
@@ -131,6 +178,52 @@ macro_rules! insert_number {
             let number = self.data.insert_str(buffer.format(value));
             let value = Raw::Number(raw::Number::new(number, crate::yaml::serde_hint::$hint));
             self.inner_insert(key.as_ref(), Separator::Auto, value);
+        }
+
+        #[doc = concat!("Insert the value as a ", $string, " at `index`, shifting later items.")]
+        ///
+        /// If `key` is already present in the mapping, its value is replaced in
+        /// place.
+        ///
+        /// # Panics
+        ///
+        /// Panics if `index` is greater than the length of the mapping.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::yaml;
+        ///
+        /// let mut doc = yaml::from_slice(
+        ///     r"
+        ///     number1: 10
+        ///     number3: 30
+        ///     "
+        /// )?;
+        ///
+        /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+        ///
+        #[doc = concat!("value.", stringify!($at), "(1, \"number2\", ", stringify!($lit), ");")]
+        ///
+        /// assert_eq!(
+        ///     doc.to_string(),
+        ///     r"
+        ///     number1: 10
+        #[doc = concat!("    number2: ", stringify!($lit))]
+        ///     number3: 30
+        ///     "
+        /// );
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
+        pub fn $at<K>(&mut self, index: usize, key: K, value: $ty)
+        where
+            K: AsRef<[u8]>,
+        {
+            let mut buffer = itoa::Buffer::new();
+            let number = self.data.insert_str(buffer.format(value));
+            let value = Raw::Number(raw::Number::new(number, crate::yaml::serde_hint::$hint));
+            self.inner_insert_at(index, key.as_ref(), Separator::Auto, value);
         }
     };
 }
@@ -222,6 +315,147 @@ impl<'a> MappingMut<'a> {
         );
 
         self.data.mapping_mut(self.id).items.push(item_id);
+        value
+    }
+
+    /// Insert a value at `index`, keeping the formatting of the surrounding
+    /// items.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place. Otherwise, the new item copies the line break and indentation
+    /// (block) or the separators (flow) of its neighbours, while comments stay
+    /// with the item they precede.
+    fn inner_insert_at(
+        &mut self,
+        index: usize,
+        key: &[u8],
+        separator: Separator<'_>,
+        value: Raw,
+    ) -> Id {
+        let len = self.data.mapping(self.id).items.len();
+
+        assert!(
+            index <= len,
+            "insertion index (is {index}) should be <= len (is {len})"
+        );
+
+        if index == len {
+            return self.inner_insert(key, separator, value);
+        }
+
+        let key = self.data.insert_str(key);
+
+        if let Some(id) = self
+            .data
+            .mapping(self.id)
+            .items
+            .iter()
+            .map(|id| self.data.mapping_item(*id))
+            .find(|item| item.key.id == key)
+            .map(|item| item.value)
+        {
+            self.data.replace(id, value);
+            return id;
+        }
+
+        let kind = raw::key_kind(self.data.str(key));
+        let key = raw::String::new(kind, key, key);
+
+        let mapping = self.data.mapping(self.id);
+        let at = mapping.items[index];
+        let before = index.checked_sub(1).map(|i| mapping.items[i]);
+        let after = mapping.items.get(1).copied();
+        let kind = mapping.kind.clone();
+        let at_prefix = self.data.layout(at).prefix;
+
+        let (item_prefix, separator_prefix) = match kind {
+            raw::MappingKind::Mapping => {
+                let item_prefix = if before.is_some() {
+                    match self.data.split_item_prefix(at) {
+                        Some(prefix) => prefix,
+                        None => self.make_prefix(),
+                    }
+                } else {
+                    let line =
+                        after.and_then(|n| self.data.line_prefix(self.data.layout(n).prefix));
+
+                    let line = match line {
+                        Some(line) => line,
+                        None => self.make_prefix(),
+                    };
+
+                    self.data.set_prefix(at, line);
+                    at_prefix
+                };
+
+                (item_prefix, self.data.insert_str(""))
+            }
+            raw::MappingKind::Inline { trailing, suffix } => {
+                // An item followed by a `,` whose separator the new item copies.
+                let followed = match before {
+                    Some(before) => Some(before),
+                    None if after.is_some() || trailing => Some(at),
+                    None => None,
+                };
+
+                let item_prefix = if before.is_some() {
+                    self.data.split_item_prefix(at).unwrap_or(at_prefix)
+                } else {
+                    let prefix = self
+                        .data
+                        .flow_item_prefix(Some(at), after.or(Some(at)), suffix);
+                    self.data.set_prefix(at, prefix);
+                    at_prefix
+                };
+
+                let separator_prefix = followed
+                    .map(|id| self.data.mapping_item(id).separator_prefix)
+                    .filter(|&id| self.data.str(id).iter().all(|&b| matches!(b, b' ' | b'\t')));
+
+                let separator_prefix = match separator_prefix {
+                    Some(separator_prefix) => separator_prefix,
+                    None => self.data.insert_str(""),
+                };
+
+                (item_prefix, separator_prefix)
+            }
+        };
+
+        let value_prefix = match separator {
+            Separator::Auto => {
+                if value.is_tabular() {
+                    let mapping = self.data.mapping(self.id);
+
+                    if let Some(last) = mapping.items.last() {
+                        self.data.layout(self.data.mapping_item(*last).value).prefix
+                    } else {
+                        let mut value_prefix = Vec::new();
+                        value_prefix.push(raw::NEWLINE);
+                        value_prefix.resize(mapping.indent.saturating_add(2), raw::SPACE);
+                        self.data.insert_str(&value_prefix)
+                    }
+                } else {
+                    self.data.insert_str(" ")
+                }
+            }
+            Separator::Custom(separator) => self.data.insert_str(separator),
+        };
+
+        let item_id = self
+            .data
+            .insert(Raw::Null(raw::Null::Empty), item_prefix, Some(self.id));
+        let value = self.data.insert(value, value_prefix, Some(item_id));
+
+        self.data.replace(
+            item_id,
+            Raw::MappingItem(raw::MappingItem {
+                key,
+                value,
+                separator_prefix,
+            }),
+        );
+
+        self.data.mapping_mut(self.id).items.insert(index, item_id);
         value
     }
 
@@ -574,6 +808,53 @@ impl<'a> MappingMut<'a> {
         ValueMut::new(self.data, value)
     }
 
+    /// Insert a new null value at `index`, shifting later items, and return a
+    /// [`ValueMut`] to the newly inserted value.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// This allows for setting a custom [`Separator`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the mapping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice(
+    ///     r"
+    ///     one: 1
+    ///     three: 3
+    ///     ",
+    /// )?;
+    ///
+    /// let mut root = doc.as_mut().into_mapping_mut().context("missing root mapping")?;
+    /// root.insert_at(1, "two", yaml::Separator::Custom("   ")).set_u32(2);
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r"
+    ///     one: 1
+    ///     two:   2
+    ///     three: 3
+    ///     "
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_at<K>(&mut self, index: usize, key: K, separator: Separator<'_>) -> ValueMut<'_>
+    where
+        K: AsRef<[u8]>,
+    {
+        let value =
+            self.inner_insert_at(index, key.as_ref(), separator, Raw::Null(raw::Null::Empty));
+        ValueMut::new(self.data, value)
+    }
+
     /// Insert a string.
     ///
     /// # Examples
@@ -607,6 +888,50 @@ impl<'a> MappingMut<'a> {
     {
         let string = new_string(self.data, string);
         self.inner_insert(key.as_ref(), Separator::Auto, string);
+    }
+
+    /// Insert a string at `index`, shifting later items.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the mapping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice(
+    ///     r"
+    ///     number1: 10
+    ///     number3: 30
+    ///     "
+    /// )?;
+    ///
+    /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// value.insert_string_at(1, "string2", "hello");
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r"
+    ///     number1: 10
+    ///     string2: hello
+    ///     number3: 30
+    ///     "
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_string_at<K, S>(&mut self, index: usize, key: K, string: S)
+    where
+        K: AsRef<[u8]>,
+        S: AsRef<str>,
+    {
+        let string = new_string(self.data, string);
+        self.inner_insert_at(index, key.as_ref(), Separator::Auto, string);
     }
 
     /// Insert a value as a literal or folded block.
@@ -743,6 +1068,42 @@ impl<'a> MappingMut<'a> {
         raw::settle_block(self.data, id);
     }
 
+    /// Insert a value as a literal or folded block at `index`, shifting later
+    /// items.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// See [`MappingMut::insert_block`] for details on how the block is
+    /// constructed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the mapping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice("first: 1\nthird: 3\n")?;
+    /// let mut mapping = doc.as_mut().into_mapping_mut().context("missing mapping")?;
+    /// mapping.insert_block_at(1, "second", ["foo", "bar"], yaml::Block::Literal(yaml::Chomp::Clip));
+    /// assert_eq!(doc.to_string(), "first: 1\nsecond: |\n  foo\n  bar\nthird: 3\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_block_at<K, I>(&mut self, index: usize, key: K, iter: I, block: Block)
+    where
+        K: AsRef<[u8]>,
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        let value = raw::new_block(self.data, self.id, iter, block);
+        let id = self.inner_insert_at(index, key.as_ref(), Separator::Auto, value);
+        raw::settle_block(self.data, id);
+    }
+
     /// Insert a bool.
     ///
     /// # Examples
@@ -777,18 +1138,124 @@ impl<'a> MappingMut<'a> {
         self.inner_insert(key.as_ref(), Separator::Auto, value);
     }
 
-    insert_float!(insert_f32, f32, "32-bit float", 10.42, F32);
-    insert_float!(insert_f64, f64, "64-bit float", 10.42, F64);
-    insert_number!(insert_u8, u8, "8-bit unsigned integer", 42, U8);
-    insert_number!(insert_i8, i8, "8-bit signed integer", -42, I8);
-    insert_number!(insert_u16, u16, "16-bit unsigned integer", 42, U16);
-    insert_number!(insert_i16, i16, "16-bit signed integer", -42, I16);
-    insert_number!(insert_u32, u32, "32-bit unsigned integer", 42, U32);
-    insert_number!(insert_i32, i32, "32-bit signed integer", -42, I32);
-    insert_number!(insert_u64, u64, "64-bit unsigned integer", 42, U64);
-    insert_number!(insert_i64, i64, "64-bit signed integer", -42, I64);
-    insert_number!(insert_u128, u128, "128-bit unsigned integer", 42, U128);
-    insert_number!(insert_i128, i128, "128-bit signed integer", -42, I128);
+    /// Insert a bool at `index`, shifting later items.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the mapping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice(
+    ///     r"
+    ///     number1: 10
+    ///     number3: 30
+    ///     "
+    /// )?;
+    ///
+    /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// value.insert_bool_at(1, "bool2", true);
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r"
+    ///     number1: 10
+    ///     bool2: true
+    ///     number3: 30
+    ///     "
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_bool_at<K>(&mut self, index: usize, key: K, value: bool)
+    where
+        K: AsRef<[u8]>,
+    {
+        let value = new_bool(self.data, value);
+        self.inner_insert_at(index, key.as_ref(), Separator::Auto, value);
+    }
+
+    insert_float!(insert_f32, insert_f32_at, f32, "32-bit float", 10.42, F32);
+    insert_float!(insert_f64, insert_f64_at, f64, "64-bit float", 10.42, F64);
+    insert_number!(
+        insert_u8,
+        insert_u8_at,
+        u8,
+        "8-bit unsigned integer",
+        42,
+        U8
+    );
+    insert_number!(insert_i8, insert_i8_at, i8, "8-bit signed integer", -42, I8);
+    insert_number!(
+        insert_u16,
+        insert_u16_at,
+        u16,
+        "16-bit unsigned integer",
+        42,
+        U16
+    );
+    insert_number!(
+        insert_i16,
+        insert_i16_at,
+        i16,
+        "16-bit signed integer",
+        -42,
+        I16
+    );
+    insert_number!(
+        insert_u32,
+        insert_u32_at,
+        u32,
+        "32-bit unsigned integer",
+        42,
+        U32
+    );
+    insert_number!(
+        insert_i32,
+        insert_i32_at,
+        i32,
+        "32-bit signed integer",
+        -42,
+        I32
+    );
+    insert_number!(
+        insert_u64,
+        insert_u64_at,
+        u64,
+        "64-bit unsigned integer",
+        42,
+        U64
+    );
+    insert_number!(
+        insert_i64,
+        insert_i64_at,
+        i64,
+        "64-bit signed integer",
+        -42,
+        I64
+    );
+    insert_number!(
+        insert_u128,
+        insert_u128_at,
+        u128,
+        "128-bit unsigned integer",
+        42,
+        U128
+    );
+    insert_number!(
+        insert_i128,
+        insert_i128_at,
+        i128,
+        "128-bit signed integer",
+        -42,
+        I128
+    );
 }
 
 /// Formats the same as the immutable view of the mapping.
