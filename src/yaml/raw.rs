@@ -431,6 +431,8 @@ pub(crate) enum Raw {
     Sequence(Sequence),
     /// A single item inside of a sequence.
     SequenceItem(SequenceItem),
+    /// An alias such as `*anchor`.
+    Alias(Alias),
 }
 
 fn write_prefix<O>(data: &Data, o: &mut O, prefix: Option<Id>) -> io::Result<()>
@@ -496,6 +498,13 @@ impl Raw {
 
                 raw.display(data, f)?;
             }
+            Raw::Alias(raw) => {
+                if let Some(id) = prefix {
+                    write!(f, "{}", data.prefix(id))?;
+                }
+
+                write!(f, "*{}", data.str(raw.name))?;
+            }
         }
 
         Ok(())
@@ -535,6 +544,11 @@ impl Raw {
                 write_prefix(data, o, prefix)?;
                 raw.write_to(data, o)?;
             }
+            Raw::Alias(raw) => {
+                write_prefix(data, o, prefix)?;
+                o.write_all(b"*")?;
+                o.write_all(data.str(raw.name))?;
+            }
         }
 
         Ok(())
@@ -569,6 +583,72 @@ from!(Mapping);
 from!(MappingItem);
 from!(Sequence);
 from!(SequenceItem);
+from!(Alias);
+
+/// A YAML alias, such as `*anchor`.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde-edits", derive(Serialize, Deserialize))]
+#[cfg_attr(
+    feature = "musli02",
+    derive(musli_core02::Encode, musli_core02::Decode),
+    musli(crate = musli_core02)
+)]
+pub(crate) struct Alias {
+    /// The name of the anchor referenced, without the leading `*`.
+    pub(crate) name: StringId,
+}
+
+/// The node properties of a value, read from its prefix.
+#[derive(Default)]
+pub(crate) struct Properties<'a> {
+    /// The anchor name, without the leading `&`.
+    pub(crate) anchor: Option<&'a [u8]>,
+    /// The tag as written, such as `!!int` or `!<tag:yaml.org,2002:str>`.
+    pub(crate) tag: Option<&'a [u8]>,
+}
+
+/// Read the node properties at the end of a value's prefix.
+///
+/// The prefix holds whitespace, comments and, when the value has them, its
+/// properties verbatim. Other text, such as a `---` marker or directives in
+/// the prefix of the root value, resets what has been read so far, since
+/// properties directly precede their value.
+pub(crate) fn properties(prefix: &[u8]) -> Properties<'_> {
+    let mut out = Properties::default();
+    let mut rest = prefix;
+
+    loop {
+        let start = rest
+            .iter()
+            .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'));
+
+        let Some(start) = start else {
+            return out;
+        };
+
+        rest = rest.get(start..).unwrap_or_default();
+
+        if let Some(comment) = rest.strip_prefix(b"#") {
+            let end = memchr::memchr(NEWLINE, comment).unwrap_or(comment.len());
+            rest = comment.get(end..).unwrap_or_default();
+            continue;
+        }
+
+        let end = rest
+            .iter()
+            .position(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .unwrap_or(rest.len());
+
+        let token = rest.get(..end).unwrap_or_default();
+        rest = rest.get(end..).unwrap_or_default();
+
+        match token {
+            [b'&', name @ ..] => out.anchor = Some(name),
+            [b'!', ..] => out.tag = Some(token),
+            _ => out = Properties::default(),
+        }
+    }
+}
 
 /// A YAML null.
 #[derive(Debug, Clone)]

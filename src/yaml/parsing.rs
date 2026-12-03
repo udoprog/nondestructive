@@ -32,12 +32,15 @@ macro_rules! ws_or_flow {
     };
 }
 
+#[derive(Clone, Copy)]
 struct State {
     prefix: StringId,
     parent: Option<Id>,
     inline: bool,
     tabular: bool,
     parent_indent: Option<usize>,
+    /// The value is an item of a block sequence.
+    sequence: bool,
 }
 
 impl State {
@@ -49,6 +52,7 @@ impl State {
             inline: false,
             tabular: false,
             parent_indent: None,
+            sequence: false,
         }
     }
 
@@ -83,6 +87,22 @@ impl State {
             ..self
         }
     }
+
+    #[inline]
+    fn with_sequence(self) -> Self {
+        Self {
+            sequence: true,
+            ..self
+        }
+    }
+}
+
+/// Node properties written on the same line as the content they precede.
+struct LineProperties {
+    /// Where the properties start.
+    start: usize,
+    /// The prefix of the value, up to `start`.
+    prefix: StringId,
 }
 
 /// Block scalar chomping.
@@ -266,6 +286,173 @@ impl<'a> Parser<'a> {
     /// Consume whitespace.
     fn ws(&mut self) -> StringId {
         self.ws_nl().0
+    }
+
+    /// Skip whitespace and comments without recording them.
+    fn skip_ws(&mut self) {
+        loop {
+            match self.peek1() {
+                b'#' => self.find(raw::NEWLINE),
+                ws!() => self.bump(1),
+                _ => break,
+            }
+        }
+    }
+
+    /// Consume the node properties (`&anchor` and `!tag`) on the current line
+    /// along with the spaces between them, returning the end of the last one.
+    fn line_properties(&mut self) -> Option<usize> {
+        let mut end = None;
+
+        loop {
+            match self.peek() {
+                [b'&', ws_or_flow!()] => break,
+                [b'!', b'<'] => {
+                    self.find(b'>');
+                    self.bump(1);
+                }
+                [b'&' | b'!', _] => {
+                    self.bump(1);
+                }
+                _ => break,
+            }
+
+            while !matches!(self.peek1(), ws_or_flow!()) {
+                self.bump(1);
+            }
+
+            end = Some(self.n);
+
+            while matches!(self.peek1(), raw::SPACE | b'\t') {
+                self.bump(1);
+            }
+        }
+
+        if let Some(end) = end {
+            self.n = end;
+        }
+
+        end
+    }
+
+    /// Consume an alias name after its `*`.
+    fn alias(&mut self) -> Raw {
+        self.bump(1);
+        let start = self.n;
+
+        while !matches!(self.peek1(), ws_or_flow!()) {
+            self.bump(1);
+        }
+
+        let name = self.data.insert_str(self.string(start));
+        Raw::Alias(raw::Alias { name })
+    }
+
+    /// Give a key the node properties which start at `start` on its line,
+    /// keeping them in its original text.
+    fn key_with_properties(&mut self, start: usize, key: &raw::String) -> raw::String {
+        let original = self.data.insert_str(self.string(start));
+        raw::String::new(raw::RawStringKind::Original, key.id, original)
+    }
+
+    /// Construct the block mapping starting with `key`, which starts at
+    /// `start` unless it has properties on its line.
+    fn block_mapping(
+        &mut self,
+        s: &State,
+        start: usize,
+        key: &raw::String,
+        props: Option<&LineProperties>,
+    ) -> Result<(Id, Option<StringId>)> {
+        match props {
+            Some(props) => {
+                let key = self.key_with_properties(props.start, key);
+                let s = State {
+                    prefix: props.prefix,
+                    ..*s
+                };
+                self.mapping_or_nul(&s, props.start, key)
+            }
+            None => self.mapping_or_nul(s, start, key.clone()),
+        }
+    }
+
+    /// Consume the node properties of a value whose prefix `s.prefix` has
+    /// just been read.
+    ///
+    /// Properties on lines of their own belong to the value and are added to
+    /// its prefix. Properties on the line of its content are returned
+    /// separately, since they belong to the first key instead if the value
+    /// turns out to be a block mapping. Returns `Err` with the value if it is
+    /// empty apart from its properties.
+    fn value_properties(
+        &mut self,
+        s: &State,
+    ) -> Result<(State, Option<LineProperties>), (Id, Option<StringId>)> {
+        let start = self.span_back(s.prefix);
+        let mut end = None;
+        let mut line = None;
+
+        loop {
+            let begin = self.n;
+
+            // Properties on a later line belong to the value only when
+            // indented deeper than its parent.
+            if end.is_some() && !s.inline && s.parent_indent.is_some_and(|p| self.indent() <= p) {
+                break;
+            }
+
+            let Some(props_end) = self.line_properties() else {
+                break;
+            };
+
+            end = Some(props_end);
+            self.skip_ws();
+
+            let ws = self.input.get(props_end..self.n).unwrap_or_default();
+
+            if s.inline || memchr::memchr(raw::NEWLINE, ws).is_some() {
+                continue;
+            }
+
+            line = Some(begin);
+            break;
+        }
+
+        let Some(end) = end else {
+            return Ok((*s, None));
+        };
+
+        let ws = self.input.get(end..self.n).unwrap_or_default();
+
+        let empty = if s.inline {
+            matches!(self.peek1(), b',' | b']' | b'}' | EOF)
+        } else {
+            match s.parent_indent {
+                Some(indent) => self.is_empty_after(ws, indent, s.sequence),
+                None => self.is_eof(),
+            }
+        };
+
+        if empty {
+            self.n = end;
+            let prefix = self.data.insert_str(self.string(start));
+            let keyword = self.data.insert_str("");
+            let id = self
+                .data
+                .insert(Raw::Null(raw::Null::Keyword(keyword)), prefix, s.parent);
+            return Err((id, None));
+        }
+
+        let line = line.map(|begin| LineProperties {
+            start: begin,
+            prefix: self
+                .data
+                .insert_str(self.input.get(start..begin).unwrap_or_default()),
+        });
+
+        let prefix = self.data.insert_str(self.string(start));
+        Ok((State { prefix, ..*s }, line))
     }
 
     /// Test if current position contains nothing but whitespace until we
@@ -717,9 +904,21 @@ impl<'a> Parser<'a> {
         let mut item_prefix = self.ws();
 
         while !matches!(self.peek1(), b'}' | EOF) {
-            let Some(key) = self.until_colon(self.n)? else {
+            let props = self.n;
+
+            if self.line_properties().is_some() {
+                self.skip_ws();
+            }
+
+            let key_start = self.n;
+
+            let Some(mut key) = self.until_colon(key_start)? else {
                 return Err(Error::new(start..self.n, ErrorKind::BadMappingSeparator));
             };
+
+            if props != key_start {
+                key = self.key_with_properties(props, &key);
+            }
 
             let item_id = self.placeholder(item_prefix, Some(id));
             self.bump(1);
@@ -802,7 +1001,8 @@ impl<'a> Parser<'a> {
                     &State::new(value_prefix)
                         .with_parent(item_id)
                         .with_tabular()
-                        .with_parent_indent(indent),
+                        .with_parent_indent(indent)
+                        .with_sequence(),
                 )?
             };
 
@@ -925,11 +1125,16 @@ impl<'a> Parser<'a> {
     /// to a sibling or an ancestor. A mapping value may be a sequence at the
     /// same indentation as its key.
     fn is_empty_value(&self, prefix: StringId, indent: usize, sequence: bool) -> bool {
+        self.is_empty_after(self.data.str(prefix), indent, sequence)
+    }
+
+    /// Like [`Parser::is_empty_value`] for the whitespace `ws` just read.
+    fn is_empty_after(&self, ws: &[u8], indent: usize, sequence: bool) -> bool {
         if self.is_eof() {
             return true;
         }
 
-        if memchr::memchr(raw::NEWLINE, self.data.str(prefix)).is_none() {
+        if memchr::memchr(raw::NEWLINE, ws).is_none() {
             return false;
         }
 
@@ -1246,6 +1451,14 @@ impl<'a> Parser<'a> {
 
     /// Consume a single value.
     fn value(&mut self, s: &State) -> Result<(Id, Option<StringId>)> {
+        let (s, props) = match self.value_properties(s) {
+            Ok(value) => value,
+            Err(empty) => return Ok(empty),
+        };
+
+        let s = &s;
+        let props = props.as_ref();
+
         let (raw, ws) = match self.peek() {
             [EOF, _] if !s.inline && self.is_eof() => (Raw::Null(raw::Null::Empty), None),
             [b'-', ws!(EOF)] if !s.inline => {
@@ -1257,7 +1470,7 @@ impl<'a> Parser<'a> {
 
                 if !s.inline {
                     if let Some(key) = self.quoted_key(start, &string) {
-                        return self.mapping_or_nul(s, start, key);
+                        return self.block_mapping(s, start, &key, props);
                     }
                 }
 
@@ -1269,11 +1482,37 @@ impl<'a> Parser<'a> {
 
                 if !s.inline {
                     if let Some(key) = self.quoted_key(start, &string) {
-                        return self.mapping_or_nul(s, start, key);
+                        return self.block_mapping(s, start, &key, props);
                     }
                 }
 
                 (Raw::String(string), None)
+            }
+            [b'*', _] => {
+                let start = self.n;
+                let alias = self.alias();
+
+                // An alias used as a key, which is kept as plain text.
+                if !s.inline && matches!(self.peek1(), b' ' | b'\t') {
+                    let end = self.n;
+
+                    while matches!(self.peek1(), raw::SPACE | b'\t') {
+                        self.bump(1);
+                    }
+
+                    let is_key = matches!(self.peek(), [b':', ws!(EOF)]);
+                    self.n = start;
+
+                    if is_key {
+                        if let Some(key) = self.key_or_eol(start) {
+                            return self.block_mapping(s, start, &key, props);
+                        }
+                    }
+
+                    self.n = end;
+                }
+
+                (alias, None)
             }
             [b'[', _] => return Ok((self.inline_sequence(s)?, None)),
             [b'{', _] => return Ok((self.inline_mapping(s)?, None)),
@@ -1299,7 +1538,7 @@ impl<'a> Parser<'a> {
                         }
                     } else {
                         if let Some(key) = self.key_or_eol(start) {
-                            return self.mapping_or_nul(s, start, key);
+                            return self.block_mapping(s, start, &key, props);
                         }
 
                         // Continuation lines indented deeper than the parent
@@ -1383,6 +1622,14 @@ impl<'a> Parser<'a> {
     /// Parse the next key of a block mapping, or `None` at end of input or a
     /// line starting with `:`.
     fn next_mapping_key(&mut self) -> Result<Option<raw::String>> {
+        let props = self.n;
+
+        if self.line_properties().is_some() {
+            while matches!(self.peek1(), raw::SPACE | b'\t') {
+                self.bump(1);
+            }
+        }
+
         let start = self.n;
 
         let key = match self.peek1() {
@@ -1399,6 +1646,10 @@ impl<'a> Parser<'a> {
         };
 
         if let Some(key) = key {
+            if props != start {
+                return Ok(Some(self.key_with_properties(props, &key)));
+            }
+
             return Ok(Some(key));
         }
 

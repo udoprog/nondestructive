@@ -1,11 +1,14 @@
 use core::fmt;
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 use bstr::{BStr, ByteSlice};
 #[cfg(feature = "serde-edits")]
 use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id};
-use crate::yaml::raw::Raw;
+use crate::yaml::raw::{self, Raw};
 use crate::yaml::{Any, Mapping, Number, Sequence, String};
 
 /// The kind of a multiline string.
@@ -447,6 +450,101 @@ impl<'a> Value<'a> {
             Raw::String(raw) => self.data.str(raw.id).to_str().ok(),
             _ => None,
         }
+    }
+
+    /// Get the anchor of the value, without its leading `&`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice("&a !!int 42")?;
+    /// let value = doc.as_ref();
+    /// assert_eq!(value.anchor(), Some("a".into()));
+    /// assert_eq!(value.tag(), Some("!!int".into()));
+    /// assert_eq!(value.as_u32(), Some(42));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn anchor(&self) -> Option<&'a BStr> {
+        self.anchor_of(self.id)
+    }
+
+    /// Get the tag of the value as written, such as `!!str`, `!local` or
+    /// `!<tag:yaml.org,2002:str>`.
+    #[must_use]
+    pub fn tag(&self) -> Option<&'a BStr> {
+        raw::properties(self.data.prefix(self.id))
+            .tag
+            .map(BStr::new)
+    }
+
+    /// Get the name of the anchor this value refers to if it is an alias, such
+    /// as `a` for `*a`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice("[&a 1, *a]")?;
+    /// let alias = doc.as_ref().as_sequence().and_then(|s| s.get(1)).context("missing")?;
+    /// assert_eq!(alias.alias(), Some("a".into()));
+    /// assert_eq!(alias.resolve_alias().and_then(|v| v.as_u32()), Some(1));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn alias(&self) -> Option<&'a BStr> {
+        match self.data.raw(self.id) {
+            Raw::Alias(raw) => Some(self.data.str(raw.name)),
+            _ => None,
+        }
+    }
+
+    /// Find the value an alias refers to: the last value before it with the
+    /// same anchor which does not contain it.
+    ///
+    /// Returns `None` if this is not an alias or the anchor is not found.
+    #[must_use]
+    pub fn resolve_alias(&self) -> Option<Value<'a>> {
+        let name = self.alias()?;
+
+        let mut ancestors = Vec::new();
+        let mut root = self.id;
+
+        while let Some(parent) = self.data.layout(root).parent {
+            ancestors.push(parent);
+            root = parent;
+        }
+
+        let mut found = None;
+        let mut stack = vec![root];
+
+        while let Some(id) = stack.pop() {
+            if id == self.id {
+                break;
+            }
+
+            if !ancestors.contains(&id) && self.anchor_of(id) == Some(name) {
+                found = Some(id);
+            }
+
+            match self.data.raw(id) {
+                Raw::Mapping(raw) => stack.extend(raw.items.iter().rev()),
+                Raw::Sequence(raw) => stack.extend(raw.items.iter().rev()),
+                Raw::MappingItem(raw) => stack.push(raw.value),
+                Raw::SequenceItem(raw) => stack.push(raw.value),
+                _ => {}
+            }
+        }
+
+        Some(Value::new(self.data, found?))
+    }
+
+    fn anchor_of(&self, id: Id) -> Option<&'a BStr> {
+        raw::properties(self.data.prefix(id)).anchor.map(BStr::new)
     }
 
     /// Get the value as a boolean.

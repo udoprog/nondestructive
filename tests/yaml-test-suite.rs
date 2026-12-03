@@ -345,7 +345,7 @@ fn check_json(doc: &yaml::Document, json: &[u8]) -> Result<(), String> {
         }
     };
 
-    let actual = to_json(&doc.as_ref())?;
+    let actual = to_json(&doc.as_ref(), 0)?;
 
     if !json_eq(&actual, &expected) {
         return Err(format!(
@@ -356,8 +356,45 @@ fn check_json(doc: &yaml::Document, json: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn to_json(value: &yaml::Value<'_>) -> Result<serde_json::Value, String> {
+/// Aliases nested deeper than this are taken to be recursive.
+const MAX_DEPTH: usize = 128;
+
+/// Tags which make a scalar a string under the core schema. The non-specific
+/// tag `!` does the same for a plain scalar.
+const STR_TAGS: [&str; 3] = ["!!str", "!<tag:yaml.org,2002:str>", "!"];
+
+fn to_json(value: &yaml::Value<'_>, depth: usize) -> Result<serde_json::Value, String> {
     use serde_json::Value as J;
+
+    if depth > MAX_DEPTH {
+        return Err(String::from("aliases nested too deep"));
+    }
+
+    if let Some(name) = value.alias() {
+        let Some(target) = value.resolve_alias() else {
+            return Err(format!("unresolved alias: *{name}"));
+        };
+
+        return to_json(&target, depth + 1);
+    }
+
+    let is_scalar = !matches!(
+        value.as_any(),
+        yaml::Any::Mapping(..) | yaml::Any::Sequence(..)
+    );
+
+    if is_scalar
+        && value
+            .tag()
+            .is_some_and(|t| STR_TAGS.iter().any(|s| t == *s))
+    {
+        let text = match value.as_bstr() {
+            Some(s) => s.to_str_lossy().into_owned(),
+            None => value.to_string(),
+        };
+
+        return Ok(J::String(text));
+    }
 
     Ok(match value.as_any() {
         yaml::Any::Null => J::Null,
@@ -374,14 +411,16 @@ fn to_json(value: &yaml::Value<'_>) -> Result<serde_json::Value, String> {
             }
         }
         yaml::Any::String(s) => J::String(s.to_str_lossy().into_owned()),
-        yaml::Any::Sequence(seq) => {
-            J::Array(seq.iter().map(|v| to_json(&v)).collect::<Result<_, _>>()?)
-        }
+        yaml::Any::Sequence(seq) => J::Array(
+            seq.iter()
+                .map(|v| to_json(&v, depth + 1))
+                .collect::<Result<_, _>>()?,
+        ),
         yaml::Any::Mapping(map) => {
             let mut out = serde_json::Map::new();
 
             for (key, value) in map {
-                out.insert(key.to_str_lossy().into_owned(), to_json(&value)?);
+                out.insert(key.to_str_lossy().into_owned(), to_json(&value, depth + 1)?);
             }
 
             J::Object(out)
