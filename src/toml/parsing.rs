@@ -2,9 +2,8 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Raw, StringKind};
+use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Item, Raw, StringKind, TableKind};
 use crate::toml::datetime;
-use crate::toml::document::Item;
 use crate::toml::{Document, Error, ErrorKind};
 
 /// Values nested deeper than this are rejected rather than risking the stack.
@@ -133,7 +132,10 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_document(mut self) -> Result<Document, Error> {
-        let root = self.data.insert(Raw::Table(Vec::new()));
+        let root = self.data.insert(Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Root,
+        });
         let mut current = root;
         let mut items = Vec::new();
 
@@ -162,20 +164,38 @@ impl<'a> Parser<'a> {
                     };
 
                     let mut table = root;
+                    let mut section = root;
+                    let mut rel = Vec::new();
 
                     for segment in parents {
-                        table = self.descend(table, segment, start, true)?;
+                        table = self.descend(table, segment, start, true, section, &rel)?;
+
+                        if matches!(self.kind(table), Some(TableKind::Dotted { .. })) {
+                            rel.push(segment.clone());
+                        } else {
+                            section = table;
+                            rel.clear();
+                        }
                     }
 
                     current = if array {
                         self.push_table(table, last, start)?
                     } else {
-                        self.descend(table, last, start, false)?
+                        let id = self.descend(table, last, start, false, section, &rel)?;
+
+                        if let Some(Raw::Table { kind, .. }) = self.data.get_mut(id) {
+                            if matches!(kind, TableKind::Dotted { .. }) {
+                                *kind = TableKind::Header;
+                            }
+                        }
+
+                        id
                     };
 
                     items.push(Item::Table {
                         prefix,
                         header: self.slice(start),
+                        table: current,
                     });
                 }
                 Some(_) => {
@@ -183,9 +203,11 @@ impl<'a> Parser<'a> {
 
                     items.push(Item::KeyValue {
                         prefix,
-                        key,
+                        key: key.raw,
+                        path: key.path,
                         eq,
                         value,
+                        table: current,
                     });
                 }
             }
@@ -193,14 +215,33 @@ impl<'a> Parser<'a> {
             self.expect_line_end()?;
         };
 
-        Ok(Document::from_parsed(self.data, root, items, suffix))
+        self.data.items = items;
+        self.data.suffix = suffix;
+        Ok(Document::from_parsed(self.data, root))
+    }
+
+    fn kind(&self, table: Id) -> Option<&TableKind> {
+        match self.data.get(table)? {
+            Raw::Table { kind, .. } => Some(kind),
+            _ => None,
+        }
     }
 
     /// Find or create the table `key` in `table`. Only the parents in a
     /// table header may name an array of tables, meaning its last table.
-    fn descend(&mut self, table: Id, key: &str, start: usize, array: bool) -> Result<Id, Error> {
+    ///
+    /// A created table is dotted, written as `rel.key` in `section`.
+    fn descend(
+        &mut self,
+        table: Id,
+        key: &str,
+        start: usize,
+        array: bool,
+        section: Id,
+        rel: &[Box<str>],
+    ) -> Result<Id, Error> {
         let existing = match self.data.get(table) {
-            Some(Raw::Table(entries)) => {
+            Some(Raw::Table { entries, .. }) => {
                 entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id)
             }
             _ => return Err(self.error(start, ErrorKind::NotATable)),
@@ -208,7 +249,7 @@ impl<'a> Parser<'a> {
 
         if let Some(id) = existing {
             return match self.data.get(id) {
-                Some(Raw::Table(..)) => Ok(id),
+                Some(Raw::Table { .. }) => Ok(id),
                 Some(Raw::InlineTable { table, .. }) => Ok(*table),
                 Some(Raw::TableArray(tables)) if array => tables
                     .last()
@@ -218,7 +259,14 @@ impl<'a> Parser<'a> {
             };
         }
 
-        let id = self.data.insert(Raw::Table(Vec::new()));
+        let mut path = rel.to_vec();
+        path.push(key.into());
+
+        let id = self.data.insert(Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Dotted { section, path },
+        });
+
         self.insert(table, key.into(), id, start)?;
         Ok(id)
     }
@@ -227,13 +275,16 @@ impl<'a> Parser<'a> {
     /// the array if it is missing.
     fn push_table(&mut self, table: Id, key: &str, start: usize) -> Result<Id, Error> {
         let existing = match self.data.get(table) {
-            Some(Raw::Table(entries)) => {
+            Some(Raw::Table { entries, .. }) => {
                 entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id)
             }
             _ => return Err(self.error(start, ErrorKind::NotATable)),
         };
 
-        let id = self.data.insert(Raw::Table(Vec::new()));
+        let id = self.data.insert(Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Header,
+        });
 
         let Some(existing) = existing else {
             let array = self.data.insert(Raw::TableArray(alloc::vec![id]));
@@ -250,7 +301,7 @@ impl<'a> Parser<'a> {
     }
 
     fn insert(&mut self, table: Id, key: Box<str>, value: Id, start: usize) -> Result<(), Error> {
-        let Some(Raw::Table(entries)) = self.data.get_mut(table) else {
+        let Some(Raw::Table { entries, .. }) = self.data.get_mut(table) else {
             return Err(self.error(start, ErrorKind::NotATable));
         };
 
@@ -258,12 +309,9 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Parse `key = value`, inserting the value into `table`.
-    fn parse_key_value(
-        &mut self,
-        table: Id,
-        depth: usize,
-    ) -> Result<(Box<str>, Box<str>, Id), Error> {
+    /// Parse `key = value`, inserting the value into `table`, which is the
+    /// section the key-value pair is written in.
+    fn parse_key_value(&mut self, table: Id, depth: usize) -> Result<(Key, Box<str>, Id), Error> {
         let start = self.pos;
         let key = self.parse_key()?;
 
@@ -279,14 +327,16 @@ impl<'a> Parser<'a> {
             return Err(self.error(start, ErrorKind::ExpectedKey));
         };
 
+        let section = table;
         let mut table = table;
 
-        for segment in parents {
-            table = self.descend(table, segment, start, false)?;
+        for (n, segment) in parents.iter().enumerate() {
+            let rel = parents.get(..n).unwrap_or_default();
+            table = self.descend(table, segment, start, false, section, rel)?;
         }
 
         self.insert(table, last.clone(), value, start)?;
-        Ok((key.raw, eq, value))
+        Ok((key, eq, value))
     }
 
     /// Parse a possibly dotted key.
@@ -384,7 +434,7 @@ impl<'a> Parser<'a> {
                 }
             }
             Some(b'[') => self.parse_array(depth)?,
-            Some(b'{') => self.parse_inline_table(depth)?,
+            Some(b'{') => return self.parse_inline_table(depth),
             Some(b'+' | b'-' | b'.' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_') => {
                 self.parse_token()?
             }
@@ -680,9 +730,15 @@ impl<'a> Parser<'a> {
         Ok(Raw::Array { items, trailing })
     }
 
-    fn parse_inline_table(&mut self, depth: usize) -> Result<Raw, Error> {
+    fn parse_inline_table(&mut self, depth: usize) -> Result<Id, Error> {
         self.bump(1);
-        let table = self.data.insert(Raw::Table(Vec::new()));
+        // Reserved for the inline table, which its logical table refers to.
+        let owner = self.data.insert(Raw::Bool(false));
+
+        let table = self.data.insert(Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Inline { owner },
+        });
         let mut items = Vec::new();
 
         let trailing = loop {
@@ -695,7 +751,8 @@ impl<'a> Parser<'a> {
                 break prefix;
             }
 
-            let (key, eq, value) = self.parse_key_value(table, depth.saturating_add(1))?;
+            let (Key { raw: key, path }, eq, value) =
+                self.parse_key_value(table, depth.saturating_add(1))?;
 
             let start = self.pos;
             self.skip_ws();
@@ -707,6 +764,7 @@ impl<'a> Parser<'a> {
                     items.push(InlineItem {
                         prefix,
                         key,
+                        path,
                         eq,
                         value,
                         suffix,
@@ -718,6 +776,7 @@ impl<'a> Parser<'a> {
                     items.push(InlineItem {
                         prefix,
                         key,
+                        path,
                         eq,
                         value,
                         suffix,
@@ -729,11 +788,15 @@ impl<'a> Parser<'a> {
             }
         };
 
-        Ok(Raw::InlineTable {
-            items,
-            trailing,
-            table,
-        })
+        if let Some(raw) = self.data.get_mut(owner) {
+            *raw = Raw::InlineTable {
+                items,
+                trailing,
+                table,
+            };
+        }
+
+        Ok(owner)
     }
 }
 

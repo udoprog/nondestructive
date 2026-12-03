@@ -1,0 +1,292 @@
+use core::fmt;
+
+use crate::toml::data::{Data, Id, Raw};
+use crate::toml::edit;
+use crate::toml::{ArrayMut, Datetime, Table, ValueMut};
+
+/// A mutable table, from a `[table]` header, dotted keys or an inline table.
+///
+/// New keys are written in the section the table's keys are written in:
+/// after its header, as dotted keys where the table is defined by them, or
+/// inside the braces of an inline table. Formatting and comments elsewhere
+/// are kept.
+///
+/// # Examples
+///
+/// ```
+/// use anyhow::Context;
+/// use nondestructive::toml;
+///
+/// let mut doc = toml::from_slice(
+///     r#"
+/// [package]
+/// name = "foo" # The name.
+/// edition = "2018"
+///
+/// [dependencies]
+/// "#,
+/// )?;
+///
+/// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+/// let mut package = root.get_mut("package").and_then(|v| v.into_table_mut()).context("missing package")?;
+/// package.insert_string("version", "0.1.0");
+/// package.remove("edition");
+///
+/// assert_eq!(
+///     doc.to_string(),
+///     r#"
+/// [package]
+/// name = "foo" # The name.
+/// version = "0.1.0"
+///
+/// [dependencies]
+/// "#
+/// );
+/// # Ok::<_, anyhow::Error>(())
+/// ```
+pub struct TableMut<'a> {
+    data: &'a mut Data,
+    id: Id,
+}
+
+macro_rules! insert {
+    ($(#[$meta:meta])* $name:ident, $ty:ty, $raw:expr) => {
+        $(#[$meta])*
+        ///
+        /// An existing value written as text is replaced where it is,
+        /// anything else at `key` is removed first.
+        pub fn $name<K>(&mut self, key: K, value: $ty)
+        where
+            K: AsRef<str>,
+        {
+            let raw = $raw(value);
+            self.data.insert_value(self.id, key.as_ref(), raw);
+        }
+    };
+}
+
+impl<'a> TableMut<'a> {
+    #[inline]
+    pub(crate) fn new(data: &'a mut Data, id: Id) -> Self {
+        Self { data, id }
+    }
+
+    /// Get the opaque [`Id`] of the table.
+    #[must_use]
+    #[inline]
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    /// Coerce into an immutable [`Table`].
+    #[must_use]
+    #[inline]
+    pub fn as_ref(&self) -> Table<'_> {
+        Table::new(self.data, self.id)
+    }
+
+    /// Convert into an immutable [`Table`] with the lifetime of the
+    /// document.
+    #[must_use]
+    #[inline]
+    pub fn into_ref(self) -> Table<'a> {
+        Table::new(self.data, self.id)
+    }
+
+    /// Get the number of keys in the table.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.as_ref().len()
+    }
+
+    /// Test if the table is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.as_ref().is_empty()
+    }
+
+    /// Test if the table contains `key`.
+    #[must_use]
+    pub fn contains_key<K>(&self, key: K) -> bool
+    where
+        K: AsRef<str>,
+    {
+        self.data.entry(self.id, key.as_ref()).is_some()
+    }
+
+    /// Get the value of `key` mutably.
+    #[must_use]
+    pub fn get_mut<K>(&mut self, key: K) -> Option<ValueMut<'_>>
+    where
+        K: AsRef<str>,
+    {
+        let id = self.data.entry(self.id, key.as_ref())?;
+        Some(ValueMut::new(self.data, id))
+    }
+
+    /// Convert into the value of `key`.
+    #[must_use]
+    pub fn get_into_mut<K>(self, key: K) -> Option<ValueMut<'a>>
+    where
+        K: AsRef<str>,
+    {
+        let id = self.data.entry(self.id, key.as_ref())?;
+        Some(ValueMut::new(self.data, id))
+    }
+
+    /// Remove `key` with all the lines, headers and sub-tables written for
+    /// it, returning whether it was present.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a.b = 1\nc = 2\na.d = 3\n\n[a.e]\nf = 4\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// assert!(root.remove("a"));
+    /// assert!(!root.remove("a"));
+    /// assert_eq!(doc.to_string(), "c = 2\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn remove<K>(&mut self, key: K) -> bool
+    where
+        K: AsRef<str>,
+    {
+        self.data.remove_key(self.id, key.as_ref())
+    }
+
+    /// Remove every key from the table.
+    pub fn clear(&mut self) {
+        self.data.clear_table(self.id);
+    }
+
+    insert! {
+        /// Insert a basic string.
+        insert_string, &str, edit::new_string
+    }
+
+    insert! {
+        /// Insert a boolean.
+        insert_bool, bool, Raw::Bool
+    }
+
+    insert! {
+        /// Insert an integer.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        /// let mut doc = toml::from_slice("[a]\nx.y = 1 # c\n")?;
+        /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+        /// let mut a = root.get_mut("a").and_then(|v| v.into_table_mut()).context("missing a")?;
+        /// let mut x = a.get_into_mut("x").and_then(|v| v.into_table_mut()).context("missing x")?;
+        /// x.insert_i64("z", 2);
+        /// assert_eq!(doc.to_string(), "[a]\nx.y = 1 # c\nx.z = 2\n");
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
+        insert_i64, i64, edit::new_integer
+    }
+
+    insert! {
+        /// Insert a float.
+        insert_f64, f64, edit::new_float
+    }
+
+    /// Insert a date, time or date-time. Does nothing if it is none of the
+    /// kinds TOML has, such as an offset without a time.
+    pub fn insert_datetime<K>(&mut self, key: K, value: Datetime)
+    where
+        K: AsRef<str>,
+    {
+        if let Some(raw) = edit::new_datetime(value) {
+            self.data.insert_value(self.id, key.as_ref(), raw);
+        }
+    }
+
+    /// Insert an empty inline array.
+    pub fn insert_array<K>(&mut self, key: K) -> ArrayMut<'_>
+    where
+        K: AsRef<str>,
+    {
+        let id = self
+            .data
+            .insert_value(self.id, key.as_ref(), edit::new_array())
+            .unwrap_or(Id::DANGLING);
+
+        ArrayMut::new(self.data, id)
+    }
+
+    /// Insert an empty inline table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut b = root.insert_inline_table("b");
+    /// b.insert_bool("c", true);
+    /// b.insert_string("d", "x");
+    /// assert_eq!(doc.to_string(), "a = 1\nb = { c = true, d = \"x\" }\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_inline_table<K>(&mut self, key: K) -> TableMut<'_>
+    where
+        K: AsRef<str>,
+    {
+        let raw = self.data.new_inline_table();
+
+        let id = match self.data.insert_value(self.id, key.as_ref(), raw) {
+            Some(id) => match self.data.get(id) {
+                Some(Raw::InlineTable { table, .. }) => *table,
+                _ => id,
+            },
+            None => Id::DANGLING,
+        };
+
+        TableMut::new(self.data, id)
+    }
+
+    /// Insert an empty table with a `[header]`, after the sections of this
+    /// table and its sub-tables. In an inline table, an inline table is
+    /// inserted instead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[package]\nname = \"foo\"\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut deps = root.insert_table("dependencies");
+    /// deps.insert_string("serde", "1.0");
+    /// assert_eq!(doc.to_string(), "[package]\nname = \"foo\"\n\n[dependencies]\nserde = \"1.0\"\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_table<K>(&mut self, key: K) -> TableMut<'_>
+    where
+        K: AsRef<str>,
+    {
+        let id = self
+            .data
+            .insert_table(self.id, key.as_ref())
+            .unwrap_or(Id::DANGLING);
+
+        TableMut::new(self.data, id)
+    }
+}
+
+impl fmt::Debug for TableMut<'_> {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_ref().fmt(f)
+    }
+}

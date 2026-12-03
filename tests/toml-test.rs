@@ -11,6 +11,8 @@
 //! * `roundtrip`: `write_to` or `Display` does not reproduce the input byte
 //!   for byte.
 //! * `json`: the parsed document does not match the case's tagged JSON.
+//! * `edit`: after inserting a key into every table, or removing the last key
+//!   of every table, the output does not parse back to the edited values.
 //!
 //! Failures that are known are listed in `tests/toml-test/known-failures.txt`
 //! as `<case> <check>` lines. The test fails when an unlisted check fails or
@@ -43,15 +45,17 @@ enum Check {
     Panic,
     Roundtrip,
     Json,
+    Edit,
 }
 
 impl Check {
-    const ALL: [Check; 5] = [
+    const ALL: [Check; 6] = [
         Check::Error,
         Check::Parse,
         Check::Panic,
         Check::Roundtrip,
         Check::Json,
+        Check::Edit,
     ];
 
     fn name(self) -> &'static str {
@@ -61,6 +65,7 @@ impl Check {
             Check::Panic => "panic",
             Check::Roundtrip => "roundtrip",
             Check::Json => "json",
+            Check::Edit => "edit",
         }
     }
 
@@ -291,6 +296,66 @@ fn run_case(
     if json.is_file() {
         let json = fs::read(json)?;
         record(Check::Json, check_json(&doc, &json));
+        record(Check::Edit, check_edit(&doc));
+    }
+
+    Ok(())
+}
+
+fn tables(value: toml::Value<'_>, out: &mut Vec<toml::Id>) {
+    match value.as_any() {
+        toml::Any::Table(table) => {
+            out.push(table.id());
+
+            for (_, value) in table {
+                tables(value, out);
+            }
+        }
+        toml::Any::Array(array) => {
+            for value in array {
+                tables(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_edit(doc: &toml::Document) -> Result<(), String> {
+    let mut ids = Vec::new();
+    tables(doc.as_ref(), &mut ids);
+
+    let mut inserted = doc.clone();
+
+    for &id in &ids {
+        if let Some(mut table) = inserted.value_mut(id).into_table_mut() {
+            table.insert_i64("toml-test-edit", 1);
+        }
+    }
+
+    let mut removed = doc.clone();
+
+    for &id in &ids {
+        if let Some(mut table) = removed.value_mut(id).into_table_mut() {
+            let last = table.as_ref().iter().next_back().map(|(k, _)| k.to_owned());
+
+            if let Some(last) = last {
+                table.remove(last);
+            }
+        }
+    }
+
+    for (what, doc) in [("insert", inserted), ("remove", removed)] {
+        let output = doc.to_string();
+        let reparsed = toml::from_slice(&output)
+            .map_err(|e| format!("{what}: output does not parse: {e}\n{output}"))?;
+        let expected = to_json(&doc.as_ref())?;
+        let actual = to_json(&reparsed.as_ref())?;
+
+        if !json_eq(&actual, &expected) {
+            return Err(format!(
+                "{what}: output differs:\n expected: {expected}\n   actual: {actual}\n{output}"
+            ));
+        }
     }
 
     Ok(())

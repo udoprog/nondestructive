@@ -22,6 +22,12 @@ use crate::toml::Datetime;
 pub struct Id(NonZeroUsize);
 
 impl Id {
+    /// The root table, which is the first value of a document.
+    pub(crate) const ROOT: Id = Id(NonZeroUsize::MIN);
+
+    /// An identifier no value has, for a handle which edits nothing.
+    pub(crate) const DANGLING: Id = Id(NonZeroUsize::MAX);
+
     #[inline]
     fn index(self) -> usize {
         self.0.get().wrapping_sub(1)
@@ -62,17 +68,68 @@ pub(crate) struct ArrayItem {
 pub(crate) struct InlineItem {
     pub(crate) prefix: Box<str>,
     pub(crate) key: Box<str>,
+    /// The decoded segments of `key`.
+    pub(crate) path: Vec<Box<str>>,
     pub(crate) eq: Box<str>,
     pub(crate) value: Id,
     pub(crate) suffix: Box<str>,
     pub(crate) comma: bool,
 }
 
+/// A top-level line of a document, with the whitespace and comments before
+/// it. The prefix also holds the rest of the line before it, such as its
+/// trailing comment.
+#[derive(Debug, Clone)]
+pub(crate) enum Item {
+    /// A `[table]` or `[[table]]` header opening `table`.
+    Table {
+        prefix: Box<str>,
+        header: Box<str>,
+        table: Id,
+    },
+    /// A key-value pair in the section of `table`, the root or a header
+    /// table. `path` are the decoded segments of `key`.
+    KeyValue {
+        prefix: Box<str>,
+        key: Box<str>,
+        path: Vec<Box<str>>,
+        eq: Box<str>,
+        value: Id,
+        table: Id,
+    },
+}
+
+impl Item {
+    pub(crate) fn prefix_mut(&mut self) -> &mut Box<str> {
+        match self {
+            Item::Table { prefix, .. } | Item::KeyValue { prefix, .. } => prefix,
+        }
+    }
+}
+
+/// Where the keys of a logical table are written.
+#[derive(Debug, Clone)]
+pub(crate) enum TableKind {
+    /// The root table, whose keys come before the first header.
+    Root,
+    /// A table with a `[header]`, or an element of an array of tables.
+    Header,
+    /// The logical table of the inline table `owner`.
+    Inline { owner: Id },
+    /// A table without a header of its own, defined by dotted keys or by
+    /// the header of a sub-table. Its keys are written as `path.key` in the
+    /// section of `section`, a table which is not dotted.
+    Dotted { section: Id, path: Vec<Box<str>> },
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Raw {
     /// A table as seen through keys, built from headers, dotted keys and
     /// inline tables. It has no text of its own.
-    Table(Vec<(Box<str>, Id)>),
+    Table {
+        entries: Vec<(Box<str>, Id)>,
+        kind: TableKind,
+    },
     String {
         kind: StringKind,
         raw: Box<str>,
@@ -108,6 +165,8 @@ pub(crate) enum Raw {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Data {
     values: Vec<Raw>,
+    pub(crate) items: Vec<Item>,
+    pub(crate) suffix: Box<str>,
 }
 
 impl Data {
@@ -127,6 +186,32 @@ impl Data {
         self.values.get_mut(id.index())
     }
 
+    /// Write the whole document.
+    pub(crate) fn write_document(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        for item in &self.items {
+            match item {
+                Item::Table { prefix, header, .. } => {
+                    out.write_str(prefix)?;
+                    out.write_str(header)?;
+                }
+                Item::KeyValue {
+                    prefix,
+                    key,
+                    eq,
+                    value,
+                    ..
+                } => {
+                    out.write_str(prefix)?;
+                    out.write_str(key)?;
+                    out.write_str(eq)?;
+                    self.write(*value, out)?;
+                }
+            }
+        }
+
+        out.write_str(&self.suffix)
+    }
+
     /// Write the source text of the given value.
     pub(crate) fn write(&self, id: Id, out: &mut dyn fmt::Write) -> fmt::Result {
         let Some(raw) = self.get(id) else {
@@ -134,7 +219,7 @@ impl Data {
         };
 
         match raw {
-            Raw::Table(..) | Raw::TableArray(..) => {}
+            Raw::Table { .. } | Raw::TableArray(..) => {}
             Raw::String { raw, .. }
             | Raw::Integer { raw, .. }
             | Raw::Float { raw, .. }

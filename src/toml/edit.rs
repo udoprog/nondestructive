@@ -1,0 +1,995 @@
+//! Edits to a document which keep its layout: the lines of its sections and
+//! the items of its inline arrays and tables.
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Item, Raw, StringKind, TableKind};
+use crate::toml::{datetime, Datetime};
+
+/// An item of an inline array or table, separated from its neighbours.
+trait Separated {
+    fn prefix(&mut self) -> &mut Box<str>;
+    fn suffix(&mut self) -> &mut Box<str>;
+    fn comma(&mut self) -> &mut bool;
+}
+
+impl Separated for ArrayItem {
+    fn prefix(&mut self) -> &mut Box<str> {
+        &mut self.prefix
+    }
+
+    fn suffix(&mut self) -> &mut Box<str> {
+        &mut self.suffix
+    }
+
+    fn comma(&mut self) -> &mut bool {
+        &mut self.comma
+    }
+}
+
+impl Separated for InlineItem {
+    fn prefix(&mut self) -> &mut Box<str> {
+        &mut self.prefix
+    }
+
+    fn suffix(&mut self) -> &mut Box<str> {
+        &mut self.suffix
+    }
+
+    fn comma(&mut self) -> &mut bool {
+        &mut self.comma
+    }
+}
+
+/// Insert `item` at `index`, or push it if `index` is past the end, copying
+/// the separators of its neighbours. The first item of an empty list gets
+/// `pad` as its prefix and suffix.
+///
+/// In a multi-line list a trailing comment stays on the line it is on.
+fn insert_separated<T>(
+    items: &mut Vec<T>,
+    trailing: &mut Box<str>,
+    index: usize,
+    mut item: T,
+    pad: (&str, &str),
+) where
+    T: Separated,
+{
+    if index >= items.len() {
+        match items.last_mut() {
+            None => {
+                *item.prefix() = pad.0.into();
+                *item.suffix() = pad.1.into();
+                *item.comma() = false;
+            }
+            Some(last) => {
+                let last_prefix = last.prefix().clone();
+
+                let next = if *last.comma() {
+                    *item.comma() = true;
+                    trailing
+                } else {
+                    *last.comma() = true;
+                    last.suffix()
+                };
+
+                let (tail, rest) = split_line(next);
+
+                if rest.is_empty() {
+                    *item.suffix() = core::mem::take(next);
+
+                    *item.prefix() = if last_prefix.is_empty() {
+                        " ".into()
+                    } else {
+                        last_prefix
+                    };
+                } else {
+                    let mut prefix = String::from(tail);
+                    prefix.push_str(newline_of(rest));
+                    prefix.push_str(indent(&last_prefix));
+                    *item.prefix() = prefix.into();
+
+                    let rest: Box<str> = rest.into();
+
+                    if *item.comma() {
+                        *next = rest;
+                    } else {
+                        *item.suffix() = rest;
+                        *next = Box::default();
+                    }
+                }
+            }
+        }
+
+        items.push(item);
+        return;
+    }
+
+    let Some(at) = items.get_mut(index) else {
+        return;
+    };
+
+    *item.prefix() = core::mem::take(at.prefix());
+    *item.comma() = true;
+
+    *at.prefix() = match split_line(item.prefix().as_ref()) {
+        (_, "") => " ".into(),
+        (_, rest) => {
+            let mut prefix = String::from(newline_of(rest));
+            prefix.push_str(indent(rest));
+            prefix.into()
+        }
+    };
+
+    items.insert(index, item);
+}
+
+/// Remove the item at `index`, handing its separators to its neighbours.
+fn remove_separated<T>(items: &mut Vec<T>, index: usize) -> bool
+where
+    T: Separated,
+{
+    if index >= items.len() {
+        return false;
+    }
+
+    let mut removed = items.remove(index);
+
+    if index == items.len() {
+        if let Some(prev) = items.last_mut() {
+            *prev.comma() = *removed.comma();
+            *prev.suffix() = core::mem::take(removed.suffix());
+        }
+    } else if index == 0 {
+        if let Some(next) = items.first_mut() {
+            *next.prefix() = core::mem::take(removed.prefix());
+        }
+    }
+
+    true
+}
+
+/// Split trivia at its first line ending, into the rest of the line before
+/// it and the line ending with everything after it.
+fn split_line(s: &str) -> (&str, &str) {
+    let Some(n) = s.find('\n') else {
+        return (s, "");
+    };
+
+    let n = match n.checked_sub(1) {
+        Some(m) if s.as_bytes().get(m) == Some(&b'\r') => m,
+        _ => n,
+    };
+
+    s.split_at_checked(n).unwrap_or((s, ""))
+}
+
+/// The line ending trivia starts with.
+fn newline_of(s: &str) -> &'static str {
+    if s.starts_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
+}
+
+/// The text after the first line ending of trivia.
+fn after_line(s: &str) -> &str {
+    let (_, rest) = split_line(s);
+    rest.strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))
+        .unwrap_or(rest)
+}
+
+/// The indentation of a line, given the trivia before it.
+fn indent(prefix: &str) -> &str {
+    prefix.rsplit_once('\n').map_or("", |(_, lead)| lead)
+}
+
+/// Format a key segment, bare if possible.
+fn format_segment(out: &mut String, segment: &str) {
+    if !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+    {
+        out.push_str(segment);
+    } else {
+        basic_string(out, segment);
+    }
+}
+
+pub(crate) fn format_path(path: &[Box<str>]) -> Box<str> {
+    let mut out = String::new();
+
+    for (n, segment) in path.iter().enumerate() {
+        if n > 0 {
+            out.push('.');
+        }
+
+        format_segment(&mut out, segment);
+    }
+
+    out.into()
+}
+
+/// Write `s` as a basic string with its quotes.
+fn basic_string(out: &mut String, s: &str) {
+    out.push('"');
+
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\x0c' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            '\0'..='\x1f' | '\x7f' => {
+                use core::fmt::Write;
+                _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+
+    out.push('"');
+}
+
+pub(crate) fn new_string(value: &str) -> Raw {
+    let mut raw = String::new();
+    basic_string(&mut raw, value);
+
+    Raw::String {
+        kind: StringKind::Basic,
+        raw: raw.into(),
+        value: value.into(),
+    }
+}
+
+pub(crate) fn new_integer(value: i64) -> Raw {
+    Raw::Integer {
+        raw: value.to_string().into(),
+        value,
+    }
+}
+
+pub(crate) fn new_float(value: f64) -> Raw {
+    let raw: Box<str> = if value.is_nan() {
+        "nan".into()
+    } else if value.is_infinite() {
+        if value < 0.0 { "-inf" } else { "inf" }.into()
+    } else {
+        ryu::Buffer::new().format_finite(value).into()
+    };
+
+    Raw::Float { raw, value }
+}
+
+/// A date-time, if it is one of the four kinds TOML has.
+pub(crate) fn new_datetime(value: Datetime) -> Option<Raw> {
+    let raw: Box<str> = value.to_string().into();
+    let value = datetime::parse(&raw)?;
+    Some(Raw::Datetime { raw, value })
+}
+
+pub(crate) fn new_array() -> Raw {
+    Raw::Array {
+        items: Vec::new(),
+        trailing: Box::default(),
+    }
+}
+
+impl Data {
+    fn newline(&self) -> &'static str {
+        let prefixes = self
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Table { prefix, .. } | Item::KeyValue { prefix, .. } => prefix,
+            })
+            .chain([&self.suffix]);
+
+        for prefix in prefixes {
+            let (_, rest) = split_line(prefix);
+
+            if rest.starts_with("\r\n") {
+                return "\r\n";
+            }
+
+            if !rest.is_empty() {
+                return "\n";
+            }
+        }
+
+        "\n"
+    }
+
+    pub(crate) fn kind(&self, table: Id) -> Option<&TableKind> {
+        match self.get(table)? {
+            Raw::Table { kind, .. } => Some(kind),
+            _ => None,
+        }
+    }
+
+    fn entries_mut(&mut self, table: Id) -> Option<&mut Vec<(Box<str>, Id)>> {
+        match self.get_mut(table)? {
+            Raw::Table { entries, .. } => Some(entries),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn entry(&self, table: Id, key: &str) -> Option<Id> {
+        match self.get(table)? {
+            Raw::Table { entries, .. } => entries.iter().find(|(k, _)| **k == *key).map(|e| e.1),
+            _ => None,
+        }
+    }
+
+    /// Test if a value is written as text, rather than through headers or
+    /// dotted keys.
+    fn has_text(&self, id: Id) -> bool {
+        !matches!(
+            self.get(id),
+            None | Some(Raw::Table { .. } | Raw::TableArray(..))
+        )
+    }
+
+    /// Store `raw` at `id`.
+    pub(crate) fn replace(&mut self, id: Id, raw: Raw) {
+        let table = match &raw {
+            Raw::InlineTable { table, .. } => Some(*table),
+            _ => None,
+        };
+
+        if let Some(slot) = self.get_mut(id) {
+            *slot = raw;
+        }
+
+        if let Some(Raw::Table { kind, .. }) = table.and_then(|t| self.get_mut(t)) {
+            *kind = TableKind::Inline { owner: id };
+        }
+    }
+
+    pub(crate) fn alloc(&mut self, raw: Raw) -> Id {
+        let id = self.insert(Raw::Bool(false));
+        self.replace(id, raw);
+        id
+    }
+
+    /// An empty inline table, whose logical table is pointed to it once it
+    /// is stored.
+    pub(crate) fn new_inline_table(&mut self) -> Raw {
+        let table = self.insert(Raw::Bool(false));
+
+        self.replace(
+            table,
+            Raw::Table {
+                entries: Vec::new(),
+                kind: TableKind::Inline { owner: table },
+            },
+        );
+
+        Raw::InlineTable {
+            items: Vec::new(),
+            trailing: Box::default(),
+            table,
+        }
+    }
+
+    /// The table whose section the keys of `table` are written in, and the
+    /// path they are prefixed with there.
+    fn section_of(&self, table: Id) -> Option<(Id, Vec<Box<str>>)> {
+        match self.kind(table)? {
+            TableKind::Root | TableKind::Header | TableKind::Inline { .. } => {
+                Some((table, Vec::new()))
+            }
+            TableKind::Dotted { section, path } => Some((*section, path.clone())),
+        }
+    }
+
+    /// The index of the first line of the section of a root or header table.
+    fn section_start(&self, section: Id) -> Option<usize> {
+        match self.kind(section)? {
+            TableKind::Root => Some(0),
+            TableKind::Header => self
+                .items
+                .iter()
+                .position(|item| matches!(item, Item::Table { table, .. } if *table == section))?
+                .checked_add(1),
+            _ => None,
+        }
+    }
+
+    /// Every value inside of `id`, including itself.
+    fn subtree(&self, id: Id) -> BTreeSet<Id> {
+        let mut out = BTreeSet::new();
+        let mut stack = alloc::vec![id];
+
+        while let Some(id) = stack.pop() {
+            if !out.insert(id) {
+                continue;
+            }
+
+            match self.get(id) {
+                Some(Raw::Table { entries, .. }) => stack.extend(entries.iter().map(|e| e.1)),
+                Some(Raw::TableArray(tables)) => stack.extend(tables.iter().copied()),
+                Some(Raw::InlineTable { table, .. }) => stack.push(*table),
+                Some(Raw::Array { items, .. }) => stack.extend(items.iter().map(|i| i.value)),
+                _ => {}
+            }
+        }
+
+        out
+    }
+
+    /// The index of the last line belonging to any table in `tables`.
+    fn region_end(&self, tables: &BTreeSet<Id>) -> Option<usize> {
+        self.items.iter().rposition(|item| match item {
+            Item::Table { table, .. } | Item::KeyValue { table, .. } => tables.contains(table),
+        })
+    }
+
+    /// The path of keys from the root to a table or array of tables, which
+    /// must not be inside of an inline value.
+    fn path_of(&self, target: Id) -> Option<Vec<Box<str>>> {
+        let root = Id::ROOT;
+
+        if target == root {
+            return Some(Vec::new());
+        }
+
+        let mut stack = alloc::vec![(root, Vec::<Box<str>>::new())];
+
+        while let Some((id, path)) = stack.pop() {
+            let Some(Raw::Table { entries, .. }) = self.get(id) else {
+                continue;
+            };
+
+            for (key, value) in entries {
+                let mut path = path.clone();
+                path.push(key.clone());
+
+                if *value == target {
+                    return Some(path);
+                }
+
+                match self.get(*value) {
+                    Some(Raw::Table { .. }) => stack.push((*value, path)),
+                    Some(Raw::TableArray(tables)) => {
+                        if tables.contains(&target) {
+                            return Some(path);
+                        }
+
+                        stack.extend(tables.iter().map(|t| (*t, path.clone())));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        None
+    }
+
+    /// The table and key holding `id`, searched for from the root.
+    fn parent_of(&self, id: Id) -> Option<(Id, Box<str>)> {
+        let mut stack = alloc::vec![Id::ROOT];
+
+        while let Some(current) = stack.pop() {
+            match self.get(current) {
+                Some(Raw::Table { entries, .. }) => {
+                    for (key, value) in entries {
+                        if *value == id {
+                            return Some((current, key.clone()));
+                        }
+
+                        stack.push(*value);
+                    }
+                }
+                Some(Raw::TableArray(tables)) => stack.extend(tables.iter().copied()),
+                Some(Raw::InlineTable { table, .. }) => stack.push(*table),
+                Some(Raw::Array { items, .. }) => stack.extend(items.iter().map(|i| i.value)),
+                _ => {}
+            }
+        }
+
+        None
+    }
+
+    /// Attach a dotted table to the tables along its path again, after it
+    /// was removed for being empty.
+    fn attach(&mut self, table: Id) {
+        let Some(TableKind::Dotted { section, path }) = self.kind(table) else {
+            return;
+        };
+
+        if self.parent_of(table).is_some() {
+            return;
+        }
+
+        let (section, path) = (*section, path.clone());
+        let mut current = section;
+
+        for (n, segment) in path.iter().enumerate() {
+            if let Some(id) = self.entry(current, segment) {
+                current = match self.get(id) {
+                    Some(Raw::Table { .. }) => id,
+                    Some(Raw::InlineTable { table, .. }) => *table,
+                    _ => return,
+                };
+
+                continue;
+            }
+
+            let id = if n.checked_add(1) == Some(path.len()) {
+                table
+            } else {
+                self.insert(Raw::Table {
+                    entries: Vec::new(),
+                    kind: TableKind::Dotted {
+                        section,
+                        path: path.get(..=n).unwrap_or_default().to_vec(),
+                    },
+                })
+            };
+
+            if let Some(entries) = self.entries_mut(current) {
+                entries.push((segment.clone(), id));
+            }
+
+            current = id;
+        }
+    }
+
+    /// Insert a top-level item at `at`, so that it starts a line of its own.
+    /// `blank` puts an empty line before it.
+    fn insert_item(&mut self, at: usize, mut item: Item, indent: &str, blank: bool) {
+        let nl = self.newline();
+        let at = at.min(self.items.len());
+
+        if at == 0 {
+            *item.prefix_mut() = Box::default();
+
+            match self.items.first_mut() {
+                Some(next) => {
+                    let mut prefix = String::from(nl);
+
+                    if matches!(next, Item::Table { .. }) {
+                        prefix.push_str(nl);
+                    }
+
+                    let next = next.prefix_mut();
+                    prefix.push_str(next);
+                    *next = prefix.into();
+                }
+                None if self.suffix.is_empty() => {
+                    self.suffix = nl.into();
+                }
+                None => {}
+            }
+        } else {
+            let next = match self.items.get_mut(at) {
+                Some(next) => next.prefix_mut(),
+                None => &mut self.suffix,
+            };
+
+            let (tail, rest) = split_line(next);
+
+            let mut prefix = String::from(tail);
+            prefix.push_str(nl);
+
+            if blank {
+                prefix.push_str(nl);
+            }
+
+            prefix.push_str(indent);
+
+            *next = rest.into();
+            *item.prefix_mut() = prefix.into();
+        }
+
+        self.items.insert(at, item);
+    }
+
+    /// Remove the top-level item at `at` with its line, the trivia before it
+    /// and its trailing comment.
+    fn remove_item(&mut self, at: usize) {
+        if at >= self.items.len() {
+            return;
+        }
+
+        let mut removed = self.items.remove(at);
+        let removed = core::mem::take(removed.prefix_mut());
+
+        let next = match self.items.get_mut(at) {
+            Some(next) => next.prefix_mut(),
+            None => &mut self.suffix,
+        };
+
+        let mut prefix = String::new();
+
+        if at == 0 {
+            prefix.push_str(&removed);
+            prefix.push_str(after_line(next).trim_start_matches(['\r', '\n']));
+        } else {
+            prefix.push_str(split_line(&removed).0);
+            prefix.push_str(split_line(next).1);
+        }
+
+        *next = prefix.into();
+    }
+
+    /// Remove every top-level item matching `f`.
+    fn remove_items(&mut self, f: impl Fn(&Item) -> bool) {
+        let mut at = self.items.len();
+
+        while let Some(n) = at.checked_sub(1) {
+            at = n;
+
+            if self.items.get(n).is_some_and(&f) {
+                self.remove_item(n);
+            }
+        }
+    }
+
+    /// Write `key = value` in the section of `table`, after the keys already
+    /// written with the same dotted prefix.
+    fn add_line(&mut self, table: Id, key: &str, value: Id) -> Option<()> {
+        let (section, mut path) = self.section_of(table)?;
+        let parent_len = path.len();
+        path.push(key.into());
+        let key = format_path(&path);
+
+        let in_parent = |p: &[Box<str>]| {
+            parent_len > 0
+                && p.len() > parent_len
+                && path
+                    .get(..parent_len)
+                    .is_some_and(|parent| p.starts_with(parent))
+        };
+
+        match *self.kind(section)? {
+            TableKind::Inline { owner } => {
+                let Some(Raw::InlineTable {
+                    items, trailing, ..
+                }) = self.get_mut(owner)
+                else {
+                    return None;
+                };
+
+                let index = items
+                    .iter()
+                    .rposition(|i| in_parent(&i.path))
+                    .and_then(|i| i.checked_add(1))
+                    .unwrap_or(items.len());
+
+                let eq = items
+                    .last()
+                    .map_or_else(|| " = ".into(), |item| item.eq.clone());
+
+                let pad = (" ", if trailing.is_empty() { " " } else { "" });
+
+                let item = InlineItem {
+                    prefix: Box::default(),
+                    key,
+                    path,
+                    eq,
+                    value,
+                    suffix: Box::default(),
+                    comma: false,
+                };
+
+                insert_separated(items, trailing, index, item, pad);
+            }
+            TableKind::Root | TableKind::Header => {
+                let start = self.section_start(section)?;
+
+                let end = self
+                    .items
+                    .iter()
+                    .skip(start)
+                    .position(|item| matches!(item, Item::Table { .. }))
+                    .and_then(|n| n.checked_add(start))
+                    .unwrap_or(self.items.len());
+
+                let mut after = None;
+                let mut last = None;
+
+                for (n, item) in self.items.iter().enumerate().take(end).skip(start) {
+                    if let Item::KeyValue { path, .. } = item {
+                        last = Some(n);
+
+                        if in_parent(path) {
+                            after = Some(n);
+                        }
+                    }
+                }
+
+                let after = after.or(last);
+
+                let (indent, eq) = match after.and_then(|n| self.items.get(n)) {
+                    Some(Item::KeyValue { prefix, eq, .. }) => (indent(prefix), eq.clone()),
+                    _ => ("", " = ".into()),
+                };
+
+                let indent = String::from(indent);
+                let at = after.and_then(|n| n.checked_add(1)).unwrap_or(start);
+
+                let item = Item::KeyValue {
+                    prefix: Box::default(),
+                    key,
+                    path,
+                    eq,
+                    value,
+                    table: section,
+                };
+
+                self.insert_item(at, item, &indent, false);
+            }
+            TableKind::Dotted { .. } => return None,
+        }
+
+        Some(())
+    }
+
+    /// Insert `key` with the value `raw` into `table`. An existing value
+    /// written as text is replaced where it is, anything else is removed
+    /// first.
+    pub(crate) fn insert_value(&mut self, table: Id, key: &str, raw: Raw) -> Option<Id> {
+        self.kind(table)?;
+        self.attach(table);
+
+        if let Some(existing) = self.entry(table, key) {
+            if self.has_text(existing) {
+                self.replace(existing, raw);
+                return Some(existing);
+            }
+
+            self.remove_key(table, key);
+        }
+
+        let value = self.alloc(raw);
+        self.add_line(table, key, value)?;
+        self.entries_mut(table)?.push((key.into(), value));
+        Some(value)
+    }
+
+    /// Insert a new table at `key`: an inline table into an inline table,
+    /// else a table with a `[header]`. Returns the logical table.
+    pub(crate) fn insert_table(&mut self, table: Id, key: &str) -> Option<Id> {
+        let (section, _) = self.section_of(table)?;
+
+        if let TableKind::Inline { .. } = self.kind(section)? {
+            let raw = self.new_inline_table();
+            let id = self.insert_value(table, key, raw)?;
+
+            return match self.get(id)? {
+                Raw::InlineTable { table, .. } => Some(*table),
+                _ => None,
+            };
+        }
+
+        self.attach(table);
+        self.remove_key(table, key);
+
+        let mut path = self.path_of(table)?;
+        path.push(key.into());
+
+        let at = self
+            .region_end(&self.subtree(section))
+            .and_then(|n| n.checked_add(1))
+            .unwrap_or(self.items.len());
+
+        let id = self.insert(Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Header,
+        });
+
+        let mut header = String::from("[");
+        header.push_str(&format_path(&path));
+        header.push(']');
+
+        let item = Item::Table {
+            prefix: Box::default(),
+            header: header.into(),
+            table: id,
+        };
+
+        self.insert_item(at, item, "", true);
+        self.entries_mut(table)?.push((key.into(), id));
+        Some(id)
+    }
+
+    /// Remove `key` from `table` with everything written for it.
+    pub(crate) fn remove_key(&mut self, table: Id, key: &str) -> bool {
+        let Some(entries) = self.entries_mut(table) else {
+            return false;
+        };
+
+        let Some(index) = entries.iter().position(|(k, _)| **k == *key) else {
+            return false;
+        };
+
+        let (_, value) = entries.remove(index);
+
+        let Some((section, mut path)) = self.section_of(table) else {
+            return true;
+        };
+
+        path.push(key.into());
+
+        match self.kind(section) {
+            Some(&TableKind::Inline { owner }) => {
+                if let Some(Raw::InlineTable { items, .. }) = self.get_mut(owner) {
+                    while let Some(n) = items.iter().rposition(|i| i.path.starts_with(&path)) {
+                        remove_separated(items, n);
+                    }
+                }
+            }
+            Some(TableKind::Root | TableKind::Header) => {
+                let sub = self.subtree(value);
+
+                self.remove_items(|item| match item {
+                    Item::Table { table, .. } => sub.contains(table),
+                    Item::KeyValue { table, path: p, .. } => {
+                        sub.contains(table) || (*table == section && p.starts_with(&path))
+                    }
+                });
+            }
+            _ => {}
+        }
+
+        // An empty table without text of its own would vanish from the
+        // output, so it is removed from its parent too.
+        let empty_dotted = match self.get(table) {
+            Some(Raw::Table {
+                entries,
+                kind: TableKind::Dotted { .. },
+            }) => entries.is_empty(),
+            _ => false,
+        };
+
+        if empty_dotted {
+            if let Some((parent, key)) = self.parent_of(table) {
+                self.remove_key(parent, &key);
+            }
+        }
+
+        true
+    }
+
+    /// Remove every key from `table`.
+    pub(crate) fn clear_table(&mut self, table: Id) {
+        let keys = match self.get(table) {
+            Some(Raw::Table { entries, .. }) => entries.iter().map(|e| e.0.clone()).collect(),
+            _ => Vec::new(),
+        };
+
+        for key in keys {
+            self.remove_key(table, &key);
+        }
+    }
+
+    /// Set the value at `id`, returning where it now is. A table without
+    /// text of its own is replaced through its parent table.
+    pub(crate) fn set(&mut self, id: Id, raw: Raw) -> Id {
+        if self.has_text(id) {
+            self.replace(id, raw);
+            return id;
+        }
+
+        let Some((table, key)) = self.parent_of(id) else {
+            return id;
+        };
+
+        self.insert_value(table, &key, raw).unwrap_or(id)
+    }
+
+    /// Insert into an inline array, or push if `index` is past its end.
+    pub(crate) fn insert_element(&mut self, array: Id, index: usize, raw: Raw) -> Option<Id> {
+        if !matches!(self.get(array)?, Raw::Array { .. }) {
+            return None;
+        }
+
+        let value = self.alloc(raw);
+
+        let Some(Raw::Array { items, trailing }) = self.get_mut(array) else {
+            return None;
+        };
+
+        let item = ArrayItem {
+            prefix: Box::default(),
+            value,
+            suffix: Box::default(),
+            comma: false,
+        };
+
+        insert_separated(items, trailing, index, item, ("", ""));
+        Some(value)
+    }
+
+    /// Append a table to an array of tables, with a `[[header]]` after the
+    /// last one's section, or an inline table to an inline array.
+    pub(crate) fn push_table(&mut self, array: Id) -> Option<Id> {
+        let last = match self.get(array)? {
+            Raw::Array { .. } => {
+                let raw = self.new_inline_table();
+                let id = self.insert_element(array, usize::MAX, raw)?;
+
+                return match self.get(id)? {
+                    Raw::InlineTable { table, .. } => Some(*table),
+                    _ => None,
+                };
+            }
+            Raw::TableArray(tables) => tables.last().copied(),
+            _ => return None,
+        };
+
+        let existing = last.and_then(|last| {
+            self.items.iter().find_map(|item| match item {
+                Item::Table { table, header, .. } if *table == last => Some(header.clone()),
+                _ => None,
+            })
+        });
+
+        let header = if let Some(header) = existing {
+            header
+        } else {
+            let mut header = String::from("[[");
+            header.push_str(&format_path(&self.path_of(array)?));
+            header.push_str("]]");
+            header.into()
+        };
+
+        let at = self
+            .region_end(&self.subtree(array))
+            .and_then(|n| n.checked_add(1))
+            .unwrap_or(self.items.len());
+
+        let id = self.insert(Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Header,
+        });
+
+        let item = Item::Table {
+            prefix: Box::default(),
+            header,
+            table: id,
+        };
+
+        self.insert_item(at, item, "", true);
+
+        if let Some(Raw::TableArray(tables)) = self.get_mut(array) {
+            tables.push(id);
+        }
+
+        Some(id)
+    }
+
+    /// Remove the element at `index` of an inline array or an array of
+    /// tables.
+    pub(crate) fn remove_element(&mut self, array: Id, index: usize) -> bool {
+        match self.get_mut(array) {
+            Some(Raw::Array { items, .. }) => remove_separated(items, index),
+            Some(Raw::TableArray(tables)) => {
+                if index >= tables.len() {
+                    return false;
+                }
+
+                let table = tables.remove(index);
+                let sub = self.subtree(table);
+
+                self.remove_items(|item| match item {
+                    Item::Table { table, .. } | Item::KeyValue { table, .. } => sub.contains(table),
+                });
+
+                true
+            }
+            _ => false,
+        }
+    }
+}

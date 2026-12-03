@@ -1,3 +1,5 @@
+mod edit;
+
 use alloc::string::ToString;
 use alloc::vec::Vec;
 

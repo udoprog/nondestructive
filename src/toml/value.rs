@@ -48,7 +48,7 @@ impl<'a> Value<'a> {
         match self.raw() {
             Some(Raw::InlineTable { table, .. }) => Any::Table(Table::new(self.data, *table)),
             // A missing value is seen as an empty table.
-            Some(Raw::Table(..)) | None => Any::Table(Table::new(self.data, self.id)),
+            Some(Raw::Table { .. }) | None => Any::Table(Table::new(self.data, self.id)),
             Some(Raw::String { value, .. }) => Any::String(value),
             Some(Raw::Integer { value, .. }) => Any::Integer(*value),
             Some(Raw::Float { value, .. }) => Any::Float(*value),
@@ -64,7 +64,7 @@ impl<'a> Value<'a> {
     #[must_use]
     pub fn as_table(&self) -> Option<Table<'a>> {
         match self.raw()? {
-            Raw::Table(..) => Some(Table::new(self.data, self.id)),
+            Raw::Table { .. } => Some(Table::new(self.data, self.id)),
             Raw::InlineTable { table, .. } => Some(Table::new(self.data, *table)),
             _ => None,
         }

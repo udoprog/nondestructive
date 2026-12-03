@@ -13,7 +13,7 @@ structure, while allowing the document to be modified in place.
 See the corresponding module for detailed documentation on how to use:
 
 * [YAML support][yaml].
-* [TOML support][toml], read-only for now.
+* [TOML support][toml].
 
 <br>
 

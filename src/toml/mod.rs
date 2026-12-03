@@ -9,11 +9,17 @@
 //! table is the same [`Table`] whether it comes from a `[table]` header,
 //! dotted keys or an inline table.
 //!
+//! Values are edited through [`Document::as_mut`], which gives a
+//! [`ValueMut`], and from it a [`TableMut`] or an [`ArrayMut`]. An edit only
+//! touches the text of what it changes: a new key is written beside the
+//! table's other keys, in the same style, and comments and formatting
+//! elsewhere are kept.
+//!
 //! ## Specification compliance
 //!
-//! This module is read-only and reads all of [TOML 1.0], but some invalid
-//! input is accepted, such as duplicate keys or tables and trailing commas or
-//! newlines in inline tables.
+//! This module reads all of [TOML 1.0], but some invalid input is accepted,
+//! such as duplicate keys or tables and trailing commas or newlines in
+//! inline tables.
 //!
 //! An array of tables (`[[table]]`) is an [`Array`] of [`Table`]s. Dates and
 //! times are [`Datetime`]s, and their text as written is the [`Value`]'s
@@ -38,6 +44,34 @@
 //! # Ok::<_, anyhow::Error>(())
 //! ```
 //!
+//! Editing a document:
+//!
+//! ```
+//! use anyhow::Context;
+//! use nondestructive::toml;
+//!
+//! let mut doc = toml::from_slice(
+//!     r#"
+//!     [package]
+//!     name = "nondestructive" # The name.
+//!     "#
+//! )?;
+//!
+//! let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+//! let mut package = root.get_mut("package").and_then(|v| v.into_table_mut()).context("missing package")?;
+//! package.insert_string("version", "1.0.0");
+//!
+//! assert_eq!(
+//!     doc.to_string(),
+//!     r#"
+//!     [package]
+//!     name = "nondestructive" # The name.
+//!     version = "1.0.0"
+//!     "#
+//! );
+//! # Ok::<_, anyhow::Error>(())
+//! ```
+//!
 //! [TOML 1.0]: https://toml.io/en/v1.0.0
 
 #[cfg(test)]
@@ -45,11 +79,19 @@ mod tests;
 
 mod parsing;
 
+mod edit;
+
 mod any;
 pub use self::any::Any;
 
+mod any_mut;
+pub use self::any_mut::AnyMut;
+
 mod array;
 pub use self::array::Array;
+
+mod array_mut;
+pub use self::array_mut::ArrayMut;
 
 mod data;
 pub use self::data::{Id, StringKind};
@@ -66,8 +108,14 @@ pub use self::error::{Error, ErrorKind};
 mod table;
 pub use self::table::Table;
 
+mod table_mut;
+pub use self::table_mut::TableMut;
+
 mod value;
 pub use self::value::Value;
+
+mod value_mut;
+pub use self::value_mut::ValueMut;
 
 /// Iterators over the contents of tables and arrays.
 pub mod iter {

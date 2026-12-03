@@ -1,28 +1,9 @@
 use core::fmt;
 
-use alloc::boxed::Box;
-use alloc::vec::Vec;
-
 use std::io;
 
 use crate::toml::data::{Data, Id};
-use crate::toml::Value;
-
-/// A top-level line of a document, with the whitespace and comments before
-/// it.
-#[derive(Debug, Clone)]
-pub(crate) enum Item {
-    Table {
-        prefix: Box<str>,
-        header: Box<str>,
-    },
-    KeyValue {
-        prefix: Box<str>,
-        key: Box<str>,
-        eq: Box<str>,
-        value: Id,
-    },
-}
+use crate::toml::{Value, ValueMut};
 
 /// A whitespace and comment preserving TOML document.
 ///
@@ -51,18 +32,11 @@ pub(crate) enum Item {
 pub struct Document {
     data: Data,
     root: Id,
-    items: Vec<Item>,
-    suffix: Box<str>,
 }
 
 impl Document {
-    pub(crate) fn from_parsed(data: Data, root: Id, items: Vec<Item>, suffix: Box<str>) -> Self {
-        Self {
-            data,
-            root,
-            items,
-            suffix,
-        }
+    pub(crate) fn from_parsed(data: Data, root: Id) -> Self {
+        Self { data, root }
     }
 
     /// Get the root table of the document as a [`Value`].
@@ -81,6 +55,37 @@ impl Document {
     #[inline]
     pub fn as_ref(&self) -> Value<'_> {
         Value::new(&self.data, self.root)
+    }
+
+    /// Get the root table of the document as a [`ValueMut`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 32 # answer\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_i64("a", 42);
+    /// root.insert_bool("b", true);
+    /// assert_eq!(doc.to_string(), "a = 42 # answer\nb = true\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn as_mut(&mut self) -> ValueMut<'_> {
+        ValueMut::new(&mut self.data, self.root)
+    }
+
+    /// Get the value with the given [`Id`] mutably.
+    ///
+    /// An identifier from another document gives an unspecified value, which
+    /// might be absent so that every edit does nothing.
+    #[must_use]
+    #[inline]
+    pub fn value_mut(&mut self, id: Id) -> ValueMut<'_> {
+        ValueMut::new(&mut self.data, id)
     }
 
     /// Get the value with the given [`Id`].
@@ -145,27 +150,7 @@ impl Document {
     }
 
     fn write(&self, out: &mut dyn fmt::Write) -> fmt::Result {
-        for item in &self.items {
-            match item {
-                Item::Table { prefix, header } => {
-                    out.write_str(prefix)?;
-                    out.write_str(header)?;
-                }
-                Item::KeyValue {
-                    prefix,
-                    key,
-                    eq,
-                    value,
-                } => {
-                    out.write_str(prefix)?;
-                    out.write_str(key)?;
-                    out.write_str(eq)?;
-                    self.data.write(*value, out)?;
-                }
-            }
-        }
-
-        out.write_str(&self.suffix)
+        self.data.write_document(out)
     }
 }
 

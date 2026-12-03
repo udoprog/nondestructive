@@ -36,7 +36,7 @@ impl<'a> Table<'a> {
 
     fn entries(&self) -> &'a [(Box<str>, Id)] {
         match self.data.get(self.id) {
-            Some(Raw::Table(entries)) => entries,
+            Some(Raw::Table { entries, .. }) => entries,
             _ => &[],
         }
     }
