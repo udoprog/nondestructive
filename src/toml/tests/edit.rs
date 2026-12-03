@@ -823,3 +823,40 @@ fn typed_number_ranges() {
     assert_eq!(get("s").as_i8(), None);
     assert_eq!(get("s").as_f32(), None);
 }
+
+#[test]
+fn array_inline_table() {
+    edit_ordered(
+        "a = [\n  { x = 1 }, # one\n]\n",
+        |doc| {
+            let mut a = root(doc)
+                .get_into_mut("a")
+                .unwrap()
+                .into_array_mut()
+                .unwrap();
+            a.push_inline_table().insert_i64("x", 3);
+            let mut b = a.insert_inline_table(1);
+            b.insert_i64("x", 2);
+            b.insert_inline_table("y").insert_bool("z", true);
+            a.insert_inline_table(0);
+        },
+        "a = [\n  {},\n  { x = 1 }, # one\n  { x = 2, y = { z = true } },\n  { x = 3 },\n]\n",
+    );
+
+    // Inline tables cannot be put into an array of tables, and writing to
+    // the returned table does nothing.
+    edit(
+        "[[t]]\nn = 1\n",
+        |doc| {
+            let mut t = root(doc)
+                .get_into_mut("t")
+                .unwrap()
+                .into_array_mut()
+                .unwrap();
+            t.push_inline_table().insert_i64("n", 2);
+            t.insert_inline_table(0).insert_i64("n", 0);
+            assert_eq!(t.len(), 1);
+        },
+        "[[t]]\nn = 1\n",
+    );
+}

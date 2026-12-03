@@ -26,12 +26,25 @@ pub struct ValueMut<'a> {
 }
 
 macro_rules! set {
-    ($(#[$meta:meta])* $name:ident, $ty:ty, $raw:expr) => {
+    ($(#[$meta:meta])* $name:ident, $ty:ty, $raw:expr, $lit:literal, $out:literal) => {
         $(#[$meta])*
         ///
         /// A table written with headers or dotted keys is replaced by a
         /// key-value pair in its parent's section. The root table and the
         /// tables of an array of tables are left unchanged.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        /// let mut doc = toml::from_slice("a = 'x' # c\n")?;
+        /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+        #[doc = concat!("a.", stringify!($name), "(", $lit, ");")]
+        #[doc = concat!("assert_eq!(doc.to_string(), \"a = ", $out, " # c\\n\");")]
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
         pub fn $name(&mut self, value: $ty) {
             let raw = $raw(value);
             self.id = self.data.set(self.id, raw);
@@ -46,6 +59,20 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Get the opaque [`Id`] of the value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// let id = a.id();
+    /// a.set_i64(2);
+    /// assert_eq!(doc.value(id).as_i64(), Some(2));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn id(&self) -> Id {
@@ -53,6 +80,19 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Coerce into an immutable [`Value`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// a.set_i64(2);
+    /// assert_eq!(a.as_ref().as_i64(), Some(2));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn as_ref(&self) -> Value<'_> {
@@ -61,6 +101,18 @@ impl<'a> ValueMut<'a> {
 
     /// Convert into an immutable [`Value`] with the lifetime of the
     /// document.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 'x'")?;
+    /// let a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// assert_eq!(a.into_ref().as_str(), Some("x"));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn into_ref(self) -> Value<'a> {
@@ -105,6 +157,19 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Get the value as a mutable [`TableMut`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[t]\na = 1\n")?;
+    /// let mut root = doc.as_mut();
+    /// root.as_table_mut().context("missing root")?.get_mut("t").and_then(|t| t.into_table_mut()).context("missing t")?.insert_i64("b", 2);
+    /// assert_eq!(doc.to_string(), "[t]\na = 1\nb = 2\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_table_mut(&mut self) -> Option<TableMut<'_>> {
         let id = self.table_id()?;
@@ -112,6 +177,20 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Convert the value into a mutable [`TableMut`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("t = { a = 1 }\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    /// t.insert_i64("b", 2);
+    /// assert_eq!(doc.to_string(), "t = { a = 1, b = 2 }\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn into_table_mut(self) -> Option<TableMut<'a>> {
         let id = self.table_id()?;
@@ -119,6 +198,19 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Get the value as a mutable [`ArrayMut`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = [1]\n")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// a.as_array_mut().context("not an array")?.push_i64(2);
+    /// assert_eq!(doc.to_string(), "a = [1, 2]\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_array_mut(&mut self) -> Option<ArrayMut<'_>> {
         match self.data.get(self.id)? {
@@ -128,6 +220,20 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Convert the value into a mutable [`ArrayMut`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = [1]\n")?;
+    /// let a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// let mut array = a.into_array_mut().context("not an array")?;
+    /// array.insert_i64(0, 0);
+    /// assert_eq!(doc.to_string(), "a = [0, 1]\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn into_array_mut(self) -> Option<ArrayMut<'a>> {
         match self.data.get(self.id)? {
@@ -160,71 +266,71 @@ impl<'a> ValueMut<'a> {
 
     set! {
         /// Set the value to a boolean.
-        set_bool, bool, Raw::Bool
+        set_bool, bool, Raw::Bool, "true", "true"
     }
 
     set! {
         /// Set the value to an integer.
-        set_i64, i64, edit::new_integer
+        set_i64, i64, edit::new_integer, "-2", "-2"
     }
 
     set! {
         /// Set the value to a 8-bit signed integer.
-        set_i8, i8, edit::new_int
+        set_i8, i8, edit::new_int, "-2", "-2"
     }
 
     set! {
         /// Set the value to a 16-bit signed integer.
-        set_i16, i16, edit::new_int
+        set_i16, i16, edit::new_int, "-2", "-2"
     }
 
     set! {
         /// Set the value to a 32-bit signed integer.
-        set_i32, i32, edit::new_int
+        set_i32, i32, edit::new_int, "-2", "-2"
     }
 
     set! {
         /// Set the value to a 8-bit unsigned integer.
-        set_u8, u8, edit::new_int
+        set_u8, u8, edit::new_int, "2", "2"
     }
 
     set! {
         /// Set the value to a 16-bit unsigned integer.
-        set_u16, u16, edit::new_int
+        set_u16, u16, edit::new_int, "2", "2"
     }
 
     set! {
         /// Set the value to a 32-bit unsigned integer.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use anyhow::Context;
-        /// use nondestructive::toml;
-        ///
-        /// let mut doc = toml::from_slice("a = 'x' # c\n")?;
-        /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
-        /// a.set_u32(42);
-        /// assert_eq!(a.as_ref().as_u32(), Some(42));
-        /// assert_eq!(doc.to_string(), "a = 42 # c\n");
-        /// # Ok::<_, anyhow::Error>(())
-        /// ```
-        set_u32, u32, edit::new_int
+        set_u32, u32, edit::new_int, "42", "42"
     }
 
     set! {
         /// Set the value to a float.
-        set_f64, f64, edit::new_float
+        set_f64, f64, edit::new_float, "2.5", "2.5"
     }
 
     set! {
         /// Set the value to a 32-bit float, written with the shortest text
         /// that reads back as the same `f32`.
-        set_f32, f32, edit::new_f32
+        set_f32, f32, edit::new_f32, "0.1", "0.1"
     }
 
     /// Set the value to a date, time or date-time. Does nothing if it is
     /// none of the kinds TOML has, such as an offset without a time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1 # c\nb = 2000-01-01\n")?;
+    /// let b = doc.as_ref().as_table().and_then(|t| t.get("b")?.as_datetime()).context("missing b")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// a.set_datetime(b);
+    /// assert_eq!(doc.to_string(), "a = 2000-01-01 # c\nb = 2000-01-01\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     pub fn set_datetime(&mut self, value: Datetime) {
         if let Some(raw) = edit::new_datetime(value) {
             self.id = self.data.set(self.id, raw);
@@ -254,6 +360,20 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Replace the value with an empty inline table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1 # one\n")?;
+    /// let a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// let mut table = a.make_inline_table();
+    /// table.insert_string("b", "x");
+    /// assert_eq!(doc.to_string(), "a = { b = \"x\" } # one\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use = "the new table should be used"]
     pub fn make_inline_table(mut self) -> TableMut<'a> {
         let raw = self.data.new_inline_table();

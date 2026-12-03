@@ -55,6 +55,19 @@ macro_rules! insert {
         ///
         /// An existing value written as text is replaced where it is,
         /// anything else at `key` is removed first.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        /// let mut doc = toml::from_slice("a = 1 # a\n")?;
+        /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+        #[doc = concat!("root.", stringify!($name), "(\"b\", ", $lit, ");")]
+        #[doc = concat!("assert_eq!(doc.to_string(), \"a = 1 # a\\nb = ", $out, "\\n\");")]
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
         pub fn $name<K>(&mut self, key: K, value: $ty)
         where
             K: AsRef<str>,
@@ -100,6 +113,20 @@ impl<'a> TableMut<'a> {
     }
 
     /// Get the opaque [`Id`] of the table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[t]\n")?;
+    /// let t = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("t")?.into_table_mut()).context("missing t")?;
+    /// let id = t.id();
+    /// doc.value_mut(id).into_table_mut().context("missing t")?.insert_i64("a", 1);
+    /// assert_eq!(doc.to_string(), "[t]\na = 1\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn id(&self) -> Id {
@@ -107,6 +134,19 @@ impl<'a> TableMut<'a> {
     }
 
     /// Coerce into an immutable [`Table`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_i64("b", 2);
+    /// assert_eq!(root.as_ref().get("b").and_then(|v| v.as_i64()), Some(2));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn as_ref(&self) -> Table<'_> {
@@ -115,6 +155,18 @@ impl<'a> TableMut<'a> {
 
     /// Convert into an immutable [`Table`] with the lifetime of the
     /// document.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1\n")?;
+    /// let root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// assert_eq!(root.into_ref().get("a").and_then(|v| v.as_i64()), Some(1));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn into_ref(self) -> Table<'a> {
@@ -122,18 +174,59 @@ impl<'a> TableMut<'a> {
     }
 
     /// Get the number of keys in the table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1\nb.c = 2\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// assert_eq!(root.len(), 2);
+    /// root.insert_i64("d", 3);
+    /// assert_eq!(root.len(), 3);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn len(&self) -> usize {
         self.as_ref().len()
     }
 
     /// Test if the table is empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// assert!(root.is_empty());
+    /// root.insert_bool("a", true);
+    /// assert!(!root.is_empty());
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.as_ref().is_empty()
     }
 
     /// Test if the table contains `key`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a.b = 1\n")?;
+    /// let root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// assert!(root.contains_key("a"));
+    /// assert!(!root.contains_key("b"));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn contains_key<K>(&self, key: K) -> bool
     where
@@ -143,6 +236,20 @@ impl<'a> TableMut<'a> {
     }
 
     /// Get the value of `key` mutably.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1 # c\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.get_mut("a").context("missing a")?.set_bool(false);
+    /// assert!(root.get_mut("b").is_none());
+    /// assert_eq!(doc.to_string(), "a = false # c\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn get_mut<K>(&mut self, key: K) -> Option<ValueMut<'_>>
     where
@@ -153,6 +260,20 @@ impl<'a> TableMut<'a> {
     }
 
     /// Convert into the value of `key`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[t]\na = 1\n")?;
+    /// let root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_into_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    /// t.insert_i64("b", 2);
+    /// assert_eq!(doc.to_string(), "[t]\na = 1\nb = 2\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn get_into_mut<K>(self, key: K) -> Option<ValueMut<'a>>
     where
@@ -186,6 +307,19 @@ impl<'a> TableMut<'a> {
     }
 
     /// Remove every key from the table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("x = 0\n\n[t]\na = 1\nb.c = 2\n\n[t.d]\ne = 3\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.get_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?.clear();
+    /// assert_eq!(doc.to_string(), "x = 0\n\n[t]\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     pub fn clear(&mut self) {
         self.data.clear_table(self.id);
     }
@@ -202,21 +336,6 @@ impl<'a> TableMut<'a> {
 
     insert! {
         /// Insert an integer.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use anyhow::Context;
-        /// use nondestructive::toml;
-        ///
-        /// let mut doc = toml::from_slice("[a]\nx.y = 1 # c\n")?;
-        /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
-        /// let mut a = root.get_mut("a").and_then(|v| v.into_table_mut()).context("missing a")?;
-        /// let mut x = a.get_into_mut("x").and_then(|v| v.into_table_mut()).context("missing x")?;
-        /// x.insert_i64("z", 2);
-        /// assert_eq!(doc.to_string(), "[a]\nx.y = 1 # c\nx.z = 2\n");
-        /// # Ok::<_, anyhow::Error>(())
-        /// ```
         insert_i64, insert_i64_at, i64, edit::new_integer, "2", "2"
     }
 
@@ -263,6 +382,20 @@ impl<'a> TableMut<'a> {
 
     /// Insert a date, time or date-time. Does nothing if it is none of the
     /// kinds TOML has, such as an offset without a time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1979-05-27\n")?;
+    /// let a = doc.as_ref().as_table().and_then(|t| t.get("a")?.as_datetime()).context("missing a")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_datetime("b", a);
+    /// assert_eq!(doc.to_string(), "a = 1979-05-27\nb = 1979-05-27\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     pub fn insert_datetime<K>(&mut self, key: K, value: Datetime)
     where
         K: AsRef<str>,
@@ -274,6 +407,20 @@ impl<'a> TableMut<'a> {
     /// `index` is past it. Does nothing if it is none of the kinds TOML has.
     ///
     /// See [`TableMut::insert_string_at`] for where it is written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 07:32:00\n")?;
+    /// let a = doc.as_ref().as_table().and_then(|t| t.get("a")?.as_datetime()).context("missing a")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_datetime_at(0, "b", a);
+    /// assert_eq!(doc.to_string(), "b = 07:32:00\na = 07:32:00\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     pub fn insert_datetime_at<K>(&mut self, index: usize, key: K, value: Datetime)
     where
         K: AsRef<str>,
@@ -284,6 +431,21 @@ impl<'a> TableMut<'a> {
     }
 
     /// Insert an empty inline array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[package]\nname = \"foo\"\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut package = root.get_mut("package").and_then(|v| v.into_table_mut()).context("missing package")?;
+    /// let mut authors = package.insert_array("authors");
+    /// authors.push_string("me");
+    /// assert_eq!(doc.to_string(), "[package]\nname = \"foo\"\nauthors = [\"me\"]\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     pub fn insert_array<K>(&mut self, key: K) -> ArrayMut<'_>
     where
         K: AsRef<str>,
@@ -295,6 +457,19 @@ impl<'a> TableMut<'a> {
     /// past it.
     ///
     /// See [`TableMut::insert_string_at`] for where it is written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1\nc = 3\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_array_at(1, "b").push_i64(2);
+    /// assert_eq!(doc.to_string(), "a = 1\nb = [2]\nc = 3\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     pub fn insert_array_at<K>(&mut self, index: usize, key: K) -> ArrayMut<'_>
     where
         K: AsRef<str>,
