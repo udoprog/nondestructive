@@ -11,6 +11,7 @@ repository = "https://github.com/udoprog/nondestructive"
 license = "MIT OR Apache-2.0"
 keywords = ["yaml"]
 categories = ["encoding", "parser-implementations"]
+exclude = ["/tests/yaml-test-suite"]
 
 [features]
 default = ["std", "yaml"]
