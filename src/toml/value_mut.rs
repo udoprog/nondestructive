@@ -169,8 +169,58 @@ impl<'a> ValueMut<'a> {
     }
 
     set! {
+        /// Set the value to a 8-bit signed integer.
+        set_i8, i8, edit::new_int
+    }
+
+    set! {
+        /// Set the value to a 16-bit signed integer.
+        set_i16, i16, edit::new_int
+    }
+
+    set! {
+        /// Set the value to a 32-bit signed integer.
+        set_i32, i32, edit::new_int
+    }
+
+    set! {
+        /// Set the value to a 8-bit unsigned integer.
+        set_u8, u8, edit::new_int
+    }
+
+    set! {
+        /// Set the value to a 16-bit unsigned integer.
+        set_u16, u16, edit::new_int
+    }
+
+    set! {
+        /// Set the value to a 32-bit unsigned integer.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        /// let mut doc = toml::from_slice("a = 'x' # c\n")?;
+        /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+        /// a.set_u32(42);
+        /// assert_eq!(a.as_ref().as_u32(), Some(42));
+        /// assert_eq!(doc.to_string(), "a = 42 # c\n");
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
+        set_u32, u32, edit::new_int
+    }
+
+    set! {
         /// Set the value to a float.
         set_f64, f64, edit::new_float
+    }
+
+    set! {
+        /// Set the value to a 32-bit float, written with the shortest text
+        /// that reads back as the same `f32`.
+        set_f32, f32, edit::new_f32
     }
 
     /// Set the value to a date, time or date-time. Does nothing if it is

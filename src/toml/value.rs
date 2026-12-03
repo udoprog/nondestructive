@@ -12,6 +12,16 @@ pub struct Value<'a> {
     id: Id,
 }
 
+macro_rules! as_integer {
+    ($(#[$meta:meta])* $name:ident, $ty:ty) => {
+        $(#[$meta])*
+        #[must_use]
+        pub fn $name(&self) -> Option<$ty> {
+            <$ty>::try_from(self.as_i64()?).ok()
+        }
+    };
+}
+
 impl<'a> Value<'a> {
     #[inline]
     pub(crate) fn new(data: &'a Data, id: Id) -> Self {
@@ -147,6 +157,66 @@ impl<'a> Value<'a> {
         u64::try_from(self.as_i64()?).ok()
     }
 
+    as_integer! {
+        /// Get the value of an integer as an `i8`, or `None` if it is out of
+        /// range.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        /// let doc = toml::from_slice("a = -128\nb = 128")?;
+        /// let root = doc.as_ref().as_table().context("missing root")?;
+        /// assert_eq!(root.get("a").and_then(|v| v.as_i8()), Some(-128));
+        /// assert_eq!(root.get("b").and_then(|v| v.as_i8()), None);
+        /// assert_eq!(root.get("b").and_then(|v| v.as_u8()), Some(128));
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
+        as_i8, i8
+    }
+
+    as_integer! {
+        /// Get the value of an integer as an `i16`, or `None` if it is out of
+        /// range.
+        as_i16, i16
+    }
+
+    as_integer! {
+        /// Get the value of an integer as an `i32`, or `None` if it is out of
+        /// range.
+        as_i32, i32
+    }
+
+    as_integer! {
+        /// Get the value of an integer as an `i128`.
+        as_i128, i128
+    }
+
+    as_integer! {
+        /// Get the value of an integer as a `u8`, or `None` if it is out of
+        /// range.
+        as_u8, u8
+    }
+
+    as_integer! {
+        /// Get the value of an integer as a `u16`, or `None` if it is out of
+        /// range.
+        as_u16, u16
+    }
+
+    as_integer! {
+        /// Get the value of an integer as a `u32`, or `None` if it is out of
+        /// range.
+        as_u32, u32
+    }
+
+    as_integer! {
+        /// Get the value of a non-negative integer as a `u128`.
+        as_u128, u128
+    }
+
     /// Get the value of a float.
     #[must_use]
     pub fn as_f64(&self) -> Option<f64> {
@@ -154,6 +224,36 @@ impl<'a> Value<'a> {
             Raw::Float { value, .. } => Some(*value),
             _ => None,
         }
+    }
+
+    /// Get the value of a float rounded to the nearest `f32`, or `None` if
+    /// it is finite but out of the range of an `f32`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = 0.1\nb = 1e300\nc = -inf")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_f32()), Some(0.1));
+    /// assert_eq!(root.get("b").and_then(|v| v.as_f32()), None);
+    /// assert_eq!(root.get("c").and_then(|v| v.as_f32()), Some(f32::NEG_INFINITY));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn as_f32(&self) -> Option<f32> {
+        let value = self.as_f64()?;
+        // Rounds to nearest, which is how a float literal becomes an `f32`.
+        #[allow(clippy::cast_possible_truncation)]
+        let out = value as f32;
+
+        if out.is_infinite() && value.is_finite() {
+            return None;
+        }
+
+        Some(out)
     }
 
     /// Get the value of a date, time or date-time.

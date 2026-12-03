@@ -148,8 +148,58 @@ impl<'a> ArrayMut<'a> {
     }
 
     push! {
+        /// Push a 8-bit signed integer.
+        push_i8, insert_i8, i8, edit::new_int
+    }
+
+    push! {
+        /// Push a 16-bit signed integer.
+        push_i16, insert_i16, i16, edit::new_int
+    }
+
+    push! {
+        /// Push a 32-bit signed integer.
+        push_i32, insert_i32, i32, edit::new_int
+    }
+
+    push! {
+        /// Push a 8-bit unsigned integer.
+        push_u8, insert_u8, u8, edit::new_int
+    }
+
+    push! {
+        /// Push a 16-bit unsigned integer.
+        push_u16, insert_u16, u16, edit::new_int
+    }
+
+    push! {
+        /// Push a 32-bit unsigned integer.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        /// let mut doc = toml::from_slice("a = [1]")?;
+        /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")?.into_array_mut()).context("missing a")?;
+        /// a.push_u32(2);
+        /// a.insert_i8(0, -1);
+        /// assert_eq!(doc.to_string(), "a = [-1, 1, 2]");
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
+        push_u32, insert_u32, u32, edit::new_int
+    }
+
+    push! {
         /// Push a float.
         push_f64, insert_f64, f64, edit::new_float
+    }
+
+    push! {
+        /// Push a 32-bit float, written with the shortest text that reads
+        /// back as the same `f32`.
+        push_f32, insert_f32, f32, edit::new_f32
     }
 
     /// Push a date, time or date-time. Does nothing if it is none of the

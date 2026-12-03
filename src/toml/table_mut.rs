@@ -221,8 +221,44 @@ impl<'a> TableMut<'a> {
     }
 
     insert! {
+        /// Insert a 8-bit signed integer.
+        insert_i8, insert_i8_at, i8, edit::new_int, "-2", "-2"
+    }
+
+    insert! {
+        /// Insert a 16-bit signed integer.
+        insert_i16, insert_i16_at, i16, edit::new_int, "-2", "-2"
+    }
+
+    insert! {
+        /// Insert a 32-bit signed integer.
+        insert_i32, insert_i32_at, i32, edit::new_int, "-2", "-2"
+    }
+
+    insert! {
+        /// Insert a 8-bit unsigned integer.
+        insert_u8, insert_u8_at, u8, edit::new_int, "2", "2"
+    }
+
+    insert! {
+        /// Insert a 16-bit unsigned integer.
+        insert_u16, insert_u16_at, u16, edit::new_int, "2", "2"
+    }
+
+    insert! {
+        /// Insert a 32-bit unsigned integer.
+        insert_u32, insert_u32_at, u32, edit::new_int, "2", "2"
+    }
+
+    insert! {
         /// Insert a float.
         insert_f64, insert_f64_at, f64, edit::new_float, "2.5", "2.5"
+    }
+
+    insert! {
+        /// Insert a 32-bit float, written with the shortest text that reads
+        /// back as the same `f32`.
+        insert_f32, insert_f32_at, f32, edit::new_f32, "0.1", "0.1"
     }
 
     /// Insert a date, time or date-time. Does nothing if it is none of the

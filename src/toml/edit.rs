@@ -258,6 +258,26 @@ pub(crate) fn new_integer(value: i64) -> Raw {
     }
 }
 
+/// An integer of any type that converts losslessly into TOML's `i64`.
+pub(crate) fn new_int<T>(value: T) -> Raw
+where
+    T: Into<i64>,
+{
+    new_integer(value.into())
+}
+
+/// A float written with the shortest text that reads back as the same
+/// `f32`, holding the `f64` that text parses to.
+pub(crate) fn new_f32(value: f32) -> Raw {
+    if !value.is_finite() {
+        return new_float(f64::from(value));
+    }
+
+    let raw: Box<str> = ryu::Buffer::new().format_finite(value).into();
+    let value = raw.parse::<f64>().unwrap_or(f64::from(value));
+    Raw::Float { raw, value }
+}
+
 pub(crate) fn new_float(value: f64) -> Raw {
     let raw: Box<str> = if value.is_nan() {
         "nan".into()

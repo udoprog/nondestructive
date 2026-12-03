@@ -767,3 +767,59 @@ fn set_keeps_position() {
         "a = 1\nb = 5\nc = 3\n",
     );
 }
+
+#[test]
+fn typed_numbers() {
+    edit(
+        "a = 1\nb = [1]\n",
+        |doc| {
+            let mut root = root(doc);
+            root.get_mut("a").unwrap().set_u32(u32::MAX);
+            root.insert_i8("c", i8::MIN);
+            root.insert_u16_at(0, "d", u16::MAX);
+            root.insert_f32("e", 0.1);
+            let mut b = root.get_mut("b").unwrap().into_array_mut().unwrap();
+            b.push_i32(i32::MIN);
+            b.insert_u8(0, u8::MAX);
+            b.push_f32(f32::NEG_INFINITY);
+        },
+        "d = 65535\na = 4294967295\nb = [255, 1, -2147483648, -inf]\nc = -128\ne = 0.1\n",
+    );
+
+    let mut doc = toml::from_slice("a = 1").unwrap();
+    let mut a = root(&mut doc).get_into_mut("a").unwrap();
+    a.set_f32(1.1);
+    assert_eq!(a.as_ref().as_f32(), Some(1.1));
+    assert_eq!(doc.to_string(), "a = 1.1");
+}
+
+#[test]
+fn typed_number_ranges() {
+    let doc = toml::from_slice(
+        "min = -9223372036854775808\nmax = 9223372036854775807\nneg = -1\n\
+         big = 70000\nf = 1e300\ns = 'x'\n",
+    )
+    .unwrap();
+    let root = doc.as_ref().as_table().unwrap();
+    let get = |k| root.get(k).unwrap();
+
+    assert_eq!(get("min").as_i128(), Some(i128::from(i64::MIN)));
+    assert_eq!(get("min").as_u128(), None);
+    assert_eq!(get("min").as_i32(), None);
+    assert_eq!(
+        get("max").as_u128(),
+        Some(u128::from(i64::MAX.unsigned_abs()))
+    );
+    assert_eq!(get("max").as_u32(), None);
+    assert_eq!(get("neg").as_i8(), Some(-1));
+    assert_eq!(get("neg").as_u8(), None);
+    assert_eq!(get("neg").as_u64(), None);
+    assert_eq!(get("big").as_i32(), Some(70000));
+    assert_eq!(get("big").as_i16(), None);
+    assert_eq!(get("big").as_u16(), None);
+    assert_eq!(get("big").as_u32(), Some(70000));
+    assert_eq!(get("f").as_f32(), None);
+    assert_eq!(get("f").as_f64(), Some(1e300));
+    assert_eq!(get("s").as_i8(), None);
+    assert_eq!(get("s").as_f32(), None);
+}
