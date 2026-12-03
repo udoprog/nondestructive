@@ -39,6 +39,15 @@ pub(crate) fn new_bool(data: &mut Data, value: bool) -> Raw {
     Raw::Boolean(Boolean::new(value, string))
 }
 
+/// Construct a raw kind associated with a null value.
+pub(crate) fn new_null(data: &mut Data, kind: crate::yaml::Null) -> Raw {
+    Raw::Null(match kind {
+        crate::yaml::Null::Keyword => Null::Keyword(data.insert_str("null")),
+        crate::yaml::Null::Tilde => Null::Tilde,
+        crate::yaml::Null::Empty => Null::Empty,
+    })
+}
+
 /// Construct a raw kind associated with a string.
 pub(crate) fn new_string<S>(data: &mut Data, string: S, flow: bool) -> Raw
 where

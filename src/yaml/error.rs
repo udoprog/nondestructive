@@ -18,6 +18,18 @@ impl Error {
     }
 
     /// Get the range of the input span.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "[1, 2]\n3\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(error.span(), 7..9);
+    /// assert_eq!(&INPUT[error.span()], "3\n");
+    /// ```
     #[must_use]
     #[inline]
     pub fn span(&self) -> Range<usize> {
@@ -25,6 +37,15 @@ impl Error {
     }
 
     /// Get the kind of an error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// let error = yaml::from_slice("[1, 2]\n3\n").unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::ExpectedEof);
+    /// ```
     #[must_use]
     #[inline]
     pub fn kind(&self) -> &ErrorKind {

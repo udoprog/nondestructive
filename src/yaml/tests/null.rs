@@ -115,3 +115,43 @@ fn set_empty_mapping_value() -> Result<()> {
     assert_eq!(doc.to_string(), "a: 2\nb: 1\nc: 3\n");
     Ok(())
 }
+
+#[test]
+fn insert_and_push_null() -> Result<()> {
+    let mut doc = yaml::from_slice("a: 1\n")?;
+    let mut root = doc.as_mut().into_mapping_mut().context("missing mapping")?;
+    root.insert_null("b", yaml::Null::Keyword);
+    root.insert_null("c", yaml::Null::Tilde);
+    root.insert_null("d", yaml::Null::Empty);
+    root.insert_null_at(0, "z", yaml::Null::Tilde);
+    assert_eq!(doc.to_string(), "z: ~\na: 1\nb: null\nc: ~\nd:\n");
+
+    let reparsed = yaml::from_slice(doc.to_string())?;
+    let root = reparsed.as_ref().as_mapping().context("missing mapping")?;
+
+    for key in ["z", "b", "c", "d"] {
+        assert!(root.get(key).is_some_and(|v| v.is_null()), "{key}");
+    }
+
+    let mut doc = yaml::from_slice("- 1\n")?;
+    let mut root = doc
+        .as_mut()
+        .into_sequence_mut()
+        .context("missing sequence")?;
+    root.push_null(yaml::Null::Keyword);
+    root.push_null(yaml::Null::Empty);
+    root.insert_null(0, yaml::Null::Tilde);
+    assert_eq!(doc.to_string(), "- ~\n- 1\n- null\n-\n");
+
+    let reparsed = yaml::from_slice(doc.to_string())?;
+    let root = reparsed
+        .as_ref()
+        .as_sequence()
+        .context("missing sequence")?;
+    let nulls = root
+        .iter()
+        .map(|v| v.is_null())
+        .collect::<alloc::vec::Vec<_>>();
+    assert_eq!(nulls, [true, false, true, true]);
+    Ok(())
+}

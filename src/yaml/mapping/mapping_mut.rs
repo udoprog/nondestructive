@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::raw::{self, new_bool, new_string, Raw};
-use crate::yaml::{Block, Mapping, Separator, ValueMut};
+use crate::yaml::{Block, Mapping, Null, Separator, StringKind, ValueMut};
 
 /// Mutator for a mapping.
 ///
@@ -969,6 +969,79 @@ impl<'a> MappingMut<'a> {
         self.inner_insert_at(index, key.as_ref(), Separator::Auto, string);
     }
 
+    /// Insert a string with a custom [`StringKind`].
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice(
+    ///     r"
+    ///     number1: 10
+    ///     "
+    /// )?;
+    ///
+    /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// value.insert_string_with("string2", "hello", yaml::StringKind::Double);
+    /// value.insert_string_with("string3", "it's", yaml::StringKind::Single);
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r#"
+    ///     number1: 10
+    ///     string2: "hello"
+    ///     string3: 'it''s'
+    ///     "#
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_string_with<K, S>(&mut self, key: K, string: S, kind: StringKind)
+    where
+        K: AsRef<[u8]>,
+        S: AsRef<str>,
+    {
+        let string = raw::new_string_with(self.data, string, kind);
+        self.inner_insert(key.as_ref(), Separator::Auto, string);
+    }
+
+    /// Insert a string with a custom [`StringKind`] at `index`, shifting later
+    /// items.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the mapping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice("{a: 1, c: 3}")?;
+    ///
+    /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// value.insert_string_with_at(1, "b", "two", yaml::StringKind::Single);
+    ///
+    /// assert_eq!(doc.to_string(), "{a: 1, b: 'two', c: 3}");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_string_with_at<K, S>(&mut self, index: usize, key: K, string: S, kind: StringKind)
+    where
+        K: AsRef<[u8]>,
+        S: AsRef<str>,
+    {
+        let string = raw::new_string_with(self.data, string, kind);
+        self.inner_insert_at(index, key.as_ref(), Separator::Auto, string);
+    }
+
     /// Insert a value as a literal or folded block.
     ///
     /// This takes an iterator, which will be used to construct the block. The
@@ -1213,6 +1286,78 @@ impl<'a> MappingMut<'a> {
         K: AsRef<[u8]>,
     {
         let value = new_bool(self.data, value);
+        self.inner_insert_at(index, key.as_ref(), Separator::Auto, value);
+    }
+
+    /// Insert a null value of the given kind.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice(
+    ///     r"
+    ///     number1: 10
+    ///     "
+    /// )?;
+    ///
+    /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// value.insert_null("keyword", yaml::Null::Keyword);
+    /// value.insert_null("tilde", yaml::Null::Tilde);
+    ///
+    /// assert!(value.as_ref().get("tilde").is_some_and(|v| v.is_null()));
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r"
+    ///     number1: 10
+    ///     keyword: null
+    ///     tilde: ~
+    ///     "
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_null<K>(&mut self, key: K, kind: Null)
+    where
+        K: AsRef<[u8]>,
+    {
+        let value = raw::new_null(self.data, kind);
+        self.inner_insert(key.as_ref(), Separator::Auto, value);
+    }
+
+    /// Insert a null value of the given kind at `index`, shifting later items.
+    ///
+    /// If `key` is already present in the mapping, its value is replaced in
+    /// place.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the mapping.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice("{a: 1, c: 3}")?;
+    ///
+    /// let mut value = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// value.insert_null_at(1, "b", yaml::Null::Keyword);
+    ///
+    /// assert_eq!(doc.to_string(), "{a: 1, b: null, c: 3}");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_null_at<K>(&mut self, index: usize, key: K, kind: Null)
+    where
+        K: AsRef<[u8]>,
+    {
+        let value = raw::new_null(self.data, kind);
         self.inner_insert_at(index, key.as_ref(), Separator::Auto, value);
     }
 

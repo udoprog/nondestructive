@@ -409,12 +409,8 @@ impl<'a> ValueMut<'a> {
     /// ```
     #[inline]
     pub fn set_null(&mut self, kind: Null) {
-        let raw_kind = match kind {
-            Null::Keyword => raw::Null::Keyword(self.data.insert_str("null")),
-            Null::Tilde => raw::Null::Tilde,
-            Null::Empty => raw::Null::Empty,
-        };
-        self.data.replace(self.id, Raw::Null(raw_kind));
+        let value = raw::new_null(self.data, kind);
+        self.data.replace(self.id, value);
     }
 
     /// Set the value as a string.

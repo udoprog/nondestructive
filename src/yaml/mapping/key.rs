@@ -44,6 +44,20 @@ impl<'a> Key<'a> {
     /// The key as text, which is what [`Mapping::get`] looks it up by.
     ///
     /// [`Mapping::get`]: crate::yaml::Mapping::get
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice("{first: 1, 'second': 2}")?;
+    /// let mapping = doc.as_ref().as_mapping().context("not a mapping")?;
+    ///
+    /// let keys = mapping.entries().map(|(k, _)| k.as_bstr()).collect::<Vec<_>>();
+    /// assert_eq!(keys, ["first", "second"]);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_bstr(&self) -> &'a BStr {
         self.data.str(self.item.key.id)
@@ -54,6 +68,26 @@ impl<'a> Key<'a> {
     ///
     /// This is `None` for a key which is only text: an implicit key such as
     /// `key: value` without properties.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice("plain: 1\n&a anchored: 2\n")?;
+    /// let mapping = doc.as_ref().as_mapping().context("not a mapping")?;
+    /// let mut entries = mapping.entries();
+    ///
+    /// let (plain, _) = entries.next().context("missing plain")?;
+    /// assert!(plain.as_value().is_none());
+    ///
+    /// let (anchored, _) = entries.next().context("missing anchored")?;
+    /// let key = anchored.as_value().context("missing key value")?;
+    /// assert_eq!(key.anchor(), Some("a".into()));
+    /// assert_eq!(key.as_str(), Some("anchored"));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_value(&self) -> Option<Value<'a>> {
         Some(Value::new(self.data, self.item.key_node?))

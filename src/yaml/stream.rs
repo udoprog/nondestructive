@@ -53,6 +53,18 @@ impl Stream {
     }
 
     /// The documents of the stream, in order.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// let stream = yaml::stream_from_slice("--- 1\n--- 2\n")?;
+    ///
+    /// let values = stream.documents().iter().map(|d| d.as_ref().as_u32()).collect::<Vec<_>>();
+    /// assert_eq!(values, [Some(1), Some(2)]);
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn documents(&self) -> &[Document] {
@@ -60,6 +72,21 @@ impl Stream {
     }
 
     /// The documents of the stream, in order, for editing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// let mut stream = yaml::stream_from_slice("--- 1 # one\n--- 2\n")?;
+    ///
+    /// for document in stream.documents_mut() {
+    ///     document.as_mut().set_string("x");
+    /// }
+    ///
+    /// assert_eq!(stream.to_string(), "--- x # one\n--- x\n");
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
     #[inline]
     pub fn documents_mut(&mut self) -> &mut [Document] {
         &mut self.documents
@@ -71,6 +98,20 @@ impl Stream {
     ///
     /// Raises an I/O error if the underlying resource being written to raises
     /// it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// let input = "# comment\n--- a\n...\n--- b\n";
+    /// let stream = yaml::stream_from_slice(input)?;
+    ///
+    /// let mut output = Vec::new();
+    /// stream.write_to(&mut output)?;
+    /// assert_eq!(output, input.as_bytes());
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
     pub fn write_to<O>(&self, mut output: O) -> io::Result<()>
     where
         O: io::Write,

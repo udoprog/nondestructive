@@ -473,6 +473,20 @@ impl<'a> Value<'a> {
 
     /// Get the tag of the value as written, such as `!!str`, `!local` or
     /// `!<tag:yaml.org,2002:str>`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice("[!!str 42, !local x, !<tag:yaml.org,2002:str> y, z]")?;
+    /// let sequence = doc.as_ref().as_sequence().context("not a sequence")?;
+    ///
+    /// let tags = sequence.iter().map(|v| v.tag()).collect::<Vec<_>>();
+    /// assert_eq!(tags, [Some("!!str".into()), Some("!local".into()), Some("!<tag:yaml.org,2002:str>".into()), None]);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn tag(&self) -> Option<&'a BStr> {
         raw::properties(self.data.prefix(self.id))
@@ -507,6 +521,33 @@ impl<'a> Value<'a> {
     /// same anchor which does not contain it.
     ///
     /// Returns `None` if this is not an alias or the anchor is not found.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice(
+    ///     r"
+    ///     base: &a 1
+    ///     other: &a 2
+    ///     copy: *a
+    ///     missing: *b
+    ///     plain: 3
+    ///     "
+    /// )?;
+    ///
+    /// let root = doc.as_ref().as_mapping().context("not a mapping")?;
+    ///
+    /// // The last anchor before the alias wins.
+    /// let copy = root.get("copy").and_then(|v| v.resolve_alias());
+    /// assert_eq!(copy.and_then(|v| v.as_u32()), Some(2));
+    ///
+    /// assert!(root.get("missing").and_then(|v| v.resolve_alias()).is_none());
+    /// assert!(root.get("plain").and_then(|v| v.resolve_alias()).is_none());
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn resolve_alias(&self) -> Option<Value<'a>> {
         let name = self.alias()?;
@@ -548,6 +589,30 @@ impl<'a> Value<'a> {
 
     fn anchor_of(&self, id: Id) -> Option<&'a BStr> {
         raw::properties(self.data.prefix(id)).anchor.map(BStr::new)
+    }
+
+    /// Test if the value is null, such as `null`, `~` or an empty value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice("[null, ~, 'null']")?;
+    /// let sequence = doc.as_ref().as_sequence().context("not a sequence")?;
+    ///
+    /// let nulls = sequence.iter().map(|v| v.is_null()).collect::<Vec<_>>();
+    /// assert_eq!(nulls, [true, true, false]);
+    ///
+    /// let doc = yaml::from_slice("empty:")?;
+    /// let empty = doc.as_ref().as_mapping().and_then(|m| m.get("empty"));
+    /// assert!(empty.is_some_and(|v| v.is_null()));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn is_null(&self) -> bool {
+        matches!(self.data.raw(self.id), Raw::Null(..))
     }
 
     /// Get the value as a boolean.

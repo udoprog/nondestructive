@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::raw::{self, Raw};
-use crate::yaml::{Block, Separator, Sequence, ValueMut};
+use crate::yaml::{Block, Null, Separator, Sequence, StringKind, ValueMut};
 
 impl Data {
     /// Make `next` take the place of the removed first item `removed` of a
@@ -845,6 +845,72 @@ impl<'a> SequenceMut<'a> {
         self.inner_insert(index, Separator::Auto, string);
     }
 
+    /// Push a string with a custom [`StringKind`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice("[a]")?;
+    ///
+    /// let mut value = doc.as_mut().into_sequence_mut().context("not a sequence")?;
+    /// value.push_string_with("b", yaml::StringKind::Double);
+    /// value.push_string_with("it's", yaml::StringKind::Single);
+    ///
+    /// assert_eq!(doc.to_string(), "[a, \"b\", 'it''s']");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn push_string_with<S>(&mut self, string: S, kind: StringKind)
+    where
+        S: AsRef<str>,
+    {
+        let string = raw::new_string_with(self.data, string, kind);
+        self.inner_push(Separator::Auto, string);
+    }
+
+    /// Insert a string with a custom [`StringKind`] at `index`, shifting later
+    /// items.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the sequence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice(
+    ///     r"
+    ///     - one
+    ///     - three
+    ///     "
+    /// )?;
+    ///
+    /// let mut value = doc.as_mut().into_sequence_mut().context("not a sequence")?;
+    /// value.insert_string_with(1, "two", yaml::StringKind::Double);
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r#"
+    ///     - one
+    ///     - "two"
+    ///     - three
+    ///     "#
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_string_with<S>(&mut self, index: usize, string: S, kind: StringKind)
+    where
+        S: AsRef<str>,
+    {
+        let string = raw::new_string_with(self.data, string, kind);
+        self.inner_insert(index, Separator::Auto, string);
+    }
+
     /// Push a value as a literal or folded block.
     ///
     /// This takes an iterator, which will be used to construct the block. The
@@ -1075,6 +1141,66 @@ impl<'a> SequenceMut<'a> {
     /// ```
     pub fn insert_bool(&mut self, index: usize, value: bool) {
         let value = raw::new_bool(self.data, value);
+        self.inner_insert(index, Separator::Auto, value);
+    }
+
+    /// Push a null value of the given kind.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice(
+    ///     r"
+    ///     - 10
+    ///     "
+    /// )?;
+    ///
+    /// let mut value = doc.as_mut().into_sequence_mut().context("not a sequence")?;
+    /// value.push_null(yaml::Null::Keyword);
+    /// value.push_null(yaml::Null::Tilde);
+    ///
+    /// assert!(value.as_ref().get(1).is_some_and(|v| v.is_null()));
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r"
+    ///     - 10
+    ///     - null
+    ///     - ~
+    ///     "
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn push_null(&mut self, kind: Null) {
+        let value = raw::new_null(self.data, kind);
+        self.inner_push(Separator::Auto, value);
+    }
+
+    /// Insert a null value of the given kind at `index`, shifting later items.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `index` is greater than the length of the sequence.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice("[1, 2]")?;
+    ///
+    /// let mut value = doc.as_mut().into_sequence_mut().context("not a sequence")?;
+    /// value.insert_null(1, yaml::Null::Keyword);
+    ///
+    /// assert_eq!(doc.to_string(), "[1, null, 2]");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_null(&mut self, index: usize, kind: Null) {
+        let value = raw::new_null(self.data, kind);
         self.inner_insert(index, Separator::Auto, value);
     }
 

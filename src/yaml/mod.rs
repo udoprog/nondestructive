@@ -209,6 +209,24 @@ mod serde_hint {
 /// # Errors
 ///
 /// Errors in case the document cannot be parsed as YAML.
+///
+/// # Examples
+///
+/// ```
+/// use anyhow::Context;
+/// use nondestructive::yaml;
+///
+/// let input = "name: nondestructive # the crate\nversion: 1\n";
+/// let mut doc = yaml::from_slice(input)?;
+///
+/// let mut root = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+/// root.insert_u32("version", 2);
+///
+/// assert_eq!(doc.to_string(), "name: nondestructive # the crate\nversion: 2\n");
+///
+/// assert!(yaml::from_slice("[1, 2]\n3\n").is_err());
+/// # Ok::<_, anyhow::Error>(())
+/// ```
 pub fn from_slice<D>(input: D) -> Result<Document, Error>
 where
     D: AsRef<[u8]>,
