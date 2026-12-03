@@ -195,6 +195,21 @@ pub enum ErrorKind {
     /// assert_eq!(&INPUT[error.span()], "'hello world");
     /// ```
     UnterminatedString,
+    /// A tag uses a named handle (`!name!`) which no `%TAG` directive of its
+    /// document declares. The span covers the handle.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "%TAG !e! tag:example.com,2000:\n--- !e!a 1\n--- !e!b 2\n";
+    ///
+    /// let error = yaml::stream_from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::UndeclaredTagHandle);
+    /// assert_eq!(&INPUT[error.span()], "!e!");
+    /// ```
+    UndeclaredTagHandle,
 }
 
 impl fmt::Display for ErrorKind {
@@ -209,6 +224,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::BadHexEscape => write!(f, "bad hex escape"),
             ErrorKind::BadUnicodeEscape => write!(f, "bad unicode escape"),
             ErrorKind::UnterminatedString => write!(f, "unterminated string"),
+            ErrorKind::UndeclaredTagHandle => write!(f, "undeclared tag handle"),
         }
     }
 }

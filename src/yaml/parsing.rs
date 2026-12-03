@@ -97,6 +97,9 @@ impl State {
     }
 }
 
+/// A value with node properties but no content, and its trailing whitespace.
+type Empty = (Id, Option<StringId>);
+
 /// Node properties written on the same line as the content they precede.
 struct LineProperties {
     /// Where the properties start.
@@ -152,6 +155,9 @@ pub(crate) struct Parser<'a> {
     data: Data,
     input: &'a [u8],
     n: usize,
+    /// The named tag handles (`!name!`) declared by `%TAG` directives of the
+    /// current document.
+    handles: Vec<&'a [u8]>,
 }
 
 impl<'a> Parser<'a> {
@@ -162,6 +168,7 @@ impl<'a> Parser<'a> {
             data: Data::default(),
             input,
             n: 0,
+            handles: Vec::new(),
         }
     }
 
@@ -252,11 +259,24 @@ impl<'a> Parser<'a> {
     fn start_of_document(&mut self, start: usize) -> (StringId, bool) {
         self.ws();
         let mut explicit = false;
+        self.handles.clear();
 
         loop {
             match self.peek() {
                 [b'%', _, _] => {
+                    let line = self.n;
                     self.find(raw::NEWLINE);
+
+                    if let [b"%TAG", handle, ..] = self
+                        .string(line)
+                        .split(|&b| matches!(b, other_ws!()))
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .as_slice()
+                    {
+                        self.handles.push(handle);
+                    }
+
                     self.ws();
                 }
                 _ if self.at_document_marker(b'-') => {
@@ -277,9 +297,12 @@ impl<'a> Parser<'a> {
     /// Test if the cursor is at a `---` (for `-`) or `...` (for `.`) marker
     /// at the start of a line.
     fn at_document_marker(&self, c: u8) -> bool {
-        let line_start =
-            self.n == 0 || self.input.get(self.n.wrapping_sub(1)) == Some(&raw::NEWLINE);
-        line_start && matches!(self.peek(), [a, b, d, ws!(EOF)] if a == c && b == c && d == c)
+        self.at_line_start()
+            && matches!(self.peek(), [a, b, d, ws!(EOF)] if a == c && b == c && d == c)
+    }
+
+    fn at_line_start(&self) -> bool {
+        self.n == 0 || self.input.get(self.n.wrapping_sub(1)) == Some(&raw::NEWLINE)
     }
 
     /// Test if the cursor is at any document marker at the start of a line.
@@ -409,15 +432,22 @@ impl<'a> Parser<'a> {
 
     /// Consume the node properties (`&anchor` and `!tag`) on the current line
     /// along with the spaces between them, returning the end of the last one.
-    fn line_properties(&mut self) -> Option<usize> {
+    ///
+    /// A tag with a named handle (`!name!suffix`) which no `%TAG` directive of
+    /// the document declares is an error.
+    fn line_properties(&mut self) -> Result<Option<usize>> {
         let mut end = None;
 
         loop {
+            let start = self.n;
+            let mut verbatim = false;
+
             match self.peek() {
                 [b'&', ws_or_flow!()] => break,
                 [b'!', b'<'] => {
                     self.find(b'>');
                     self.bump(1);
+                    verbatim = true;
                 }
                 [b'&' | b'!', _] => {
                     self.bump(1);
@@ -427,6 +457,10 @@ impl<'a> Parser<'a> {
 
             while !matches!(self.peek1(), ws_or_flow!()) {
                 self.bump(1);
+            }
+
+            if !verbatim {
+                self.check_tag_handle(start)?;
             }
 
             end = Some(self.n);
@@ -440,7 +474,34 @@ impl<'a> Parser<'a> {
             self.n = end;
         }
 
-        end
+        Ok(end)
+    }
+
+    /// Check that the named handle of a tag from `start` to the cursor, if it
+    /// has one, is declared.
+    fn check_tag_handle(&self, start: usize) -> Result<()> {
+        let tag = self.string(start);
+
+        let Some(rest) = tag.strip_prefix(b"!") else {
+            return Ok(());
+        };
+
+        let Some(n) = memchr::memchr(b'!', rest) else {
+            return Ok(());
+        };
+
+        let Some(handle) = tag.get(..n.wrapping_add(2)) else {
+            return Ok(());
+        };
+
+        if handle == b"!!" || self.handles.contains(&handle) {
+            return Ok(());
+        }
+
+        Err(Error::new(
+            start..start.wrapping_add(handle.len()),
+            ErrorKind::UndeclaredTagHandle,
+        ))
     }
 
     /// Consume an alias name after its `*`.
@@ -617,7 +678,7 @@ impl<'a> Parser<'a> {
     fn value_properties(
         &mut self,
         s: &State,
-    ) -> Result<(State, Option<LineProperties>), (Id, Option<StringId>)> {
+    ) -> Result<Result<(State, Option<LineProperties>), Empty>> {
         let start = self.span_back(s.prefix);
         let mut end = None;
         let mut line = None;
@@ -631,7 +692,7 @@ impl<'a> Parser<'a> {
                 break;
             }
 
-            let Some(props_end) = self.line_properties() else {
+            let Some(props_end) = self.line_properties()? else {
                 break;
             };
 
@@ -649,7 +710,7 @@ impl<'a> Parser<'a> {
         }
 
         let Some(end) = end else {
-            return Ok((*s, None));
+            return Ok(Ok((*s, None)));
         };
 
         let ws = self.input.get(end..self.n).unwrap_or_default();
@@ -670,7 +731,7 @@ impl<'a> Parser<'a> {
             let id = self
                 .data
                 .insert(Raw::Null(raw::Null::Keyword(keyword)), prefix, s.parent);
-            return Err((id, None));
+            return Ok(Err((id, None)));
         }
 
         let line = line.map(|begin| LineProperties {
@@ -681,7 +742,7 @@ impl<'a> Parser<'a> {
         });
 
         let prefix = self.data.insert_str(self.string(start));
-        Ok((State { prefix, ..*s }, line))
+        Ok(Ok((State { prefix, ..*s }, line)))
     }
 
     /// Test if current position contains nothing but whitespace until we
@@ -1134,7 +1195,7 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek1(), b'}' | EOF) {
             let props = self.n;
 
-            if self.line_properties().is_some() {
+            if self.line_properties()?.is_some() {
                 self.skip_ws();
             }
 
@@ -1494,7 +1555,7 @@ impl<'a> Parser<'a> {
     ) -> Result<(Id, Option<StringId>)> {
         let start = self.n;
 
-        if self.line_properties().is_some() {
+        if self.line_properties()?.is_some() {
             self.skip_ws();
         }
 
@@ -1900,16 +1961,35 @@ impl<'a> Parser<'a> {
 
         let min = parent_indent.map_or(0, |p| p.wrapping_add(1));
 
-        let indent = match explicit {
-            Some(d) => parent_indent.map_or(d, |p| p.wrapping_add(d)),
-            None => self.detect_block_indent(),
+        // Indentation is spaces. As an extension, tabs count too when the
+        // content is indented by nothing else.
+        let mut tabs = false;
+
+        let indent = if let Some(d) = explicit {
+            parent_indent.map_or(d, |p| p.wrapping_add(d))
+        } else {
+            let indent = self.detect_block_indent(false);
+
+            if indent < min {
+                let with_tabs = self.detect_block_indent(true);
+                tabs = with_tabs >= min;
+                if tabs {
+                    with_tabs
+                } else {
+                    indent
+                }
+            } else {
+                indent
+            }
         }
         .max(min);
 
         while !self.is_eof() && !self.at_any_document_marker() {
             let line = self.n;
 
-            while self.n.wrapping_sub(line) < indent && matches!(self.peek1(), raw::SPACE | b'\t') {
+            while self.n.wrapping_sub(line) < indent
+                && (self.peek1() == raw::SPACE || tabs && self.peek1() == b'\t')
+            {
                 self.bump(1);
             }
 
@@ -1924,7 +2004,8 @@ impl<'a> Parser<'a> {
                     break;
                 }
 
-                if self.peek1() == raw::NEWLINE {
+                // A final line without a line break still ends in one.
+                if self.peek1() == raw::NEWLINE || self.n > line {
                     self.bump(1);
                     breaks = breaks.wrapping_add(1);
                 }
@@ -1955,11 +2036,13 @@ impl<'a> Parser<'a> {
             self.scratch.extend_from_slice(text);
             end = self.n;
             spaced = Some(is_spaced);
-            breaks = 0;
+            // A final line of only whitespace still ends in a line break.
+            breaks = usize::from(
+                self.peek1() == raw::NEWLINE || text.iter().all(|&b| matches!(b, other_ws!())),
+            );
 
             if self.peek1() == raw::NEWLINE {
                 self.bump(1);
-                breaks = 1;
             }
         }
 
@@ -1991,7 +2074,7 @@ impl<'a> Parser<'a> {
     /// Detect the content indentation of a block scalar from the line at the
     /// cursor: that of the first non-empty line, or of a deeper preceding
     /// empty line.
-    fn detect_block_indent(&self) -> usize {
+    fn detect_block_indent(&self, tabs: bool) -> usize {
         let mut max = 0;
 
         for line in self
@@ -2002,7 +2085,7 @@ impl<'a> Parser<'a> {
         {
             let spaces = line
                 .iter()
-                .take_while(|&&b| matches!(b, raw::SPACE | b'\t'))
+                .take_while(|&&b| b == raw::SPACE || tabs && b == b'\t')
                 .count();
             let rest = line.get(spaces..).unwrap_or_default();
 
@@ -2018,7 +2101,7 @@ impl<'a> Parser<'a> {
 
     /// Consume a single value.
     fn value(&mut self, s: &State) -> Result<(Id, Option<StringId>)> {
-        let (s, props) = match self.value_properties(s) {
+        let (s, props) = match self.value_properties(s)? {
             Ok(value) => value,
             Err(empty) => return Ok(empty),
         };
@@ -2102,6 +2185,13 @@ impl<'a> Parser<'a> {
                 return Ok((self.inline_mapping(s)?, None));
             }
             [b'>' | b'|', _] => self.block(s.parent_indent),
+            // A directive must follow a document end marker.
+            [b'%', _] if !s.inline && self.at_line_start() => {
+                return Err(Error::new(
+                    self.n..self.input.len(),
+                    ErrorKind::ExpectedDocumentEnd,
+                ));
+            }
             _ => {
                 'default: {
                     let start = self.n;
@@ -2142,11 +2232,12 @@ impl<'a> Parser<'a> {
                             }
                             let saved = self.n;
                             self.bump(1);
-                            while matches!(self.peek1(), other_ws!()) {
+                            // Empty lines are folded into the scalar.
+                            while matches!(self.peek1(), ws!()) {
                                 self.bump(1);
                             }
                             if self.is_eof()
-                                || matches!(self.peek1(), raw::NEWLINE | b'#')
+                                || self.peek1() == b'#'
                                 || s.parent_indent.is_some_and(|p| self.indent() <= p)
                                 || self.at_any_document_marker()
                                 || root && self.line_has_key()
@@ -2253,7 +2344,7 @@ impl<'a> Parser<'a> {
 
         let props = self.n;
 
-        if self.line_properties().is_some() {
+        if self.line_properties()?.is_some() {
             while matches!(self.peek1(), raw::SPACE | b'\t') {
                 self.bump(1);
             }
