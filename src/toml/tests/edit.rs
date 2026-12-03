@@ -507,3 +507,14 @@ fn ids_stay_valid() {
         "4"
     );
 }
+
+#[test]
+fn insert_into_implicit_table_defined_later() {
+    edit(
+        "[a.b.c]\nx = 1\n\n[a]\ny = 2\n",
+        |doc| {
+            table(doc, &["a", "b"]).insert_i64("z", 3);
+        },
+        "[a.b.c]\nx = 1\n\n[a]\ny = 2\nb.z = 3\n",
+    );
+}

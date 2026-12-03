@@ -1,4 +1,5 @@
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -13,6 +14,8 @@ pub(crate) struct Parser<'a> {
     input: &'a str,
     pos: usize,
     data: Data,
+    /// Tables created by dotted keys, which only dotted keys may extend.
+    dotted: BTreeSet<Id>,
 }
 
 struct Key {
@@ -26,6 +29,7 @@ impl<'a> Parser<'a> {
             input,
             pos: 0,
             data: Data::default(),
+            dotted: BTreeSet::new(),
         }
     }
 
@@ -81,26 +85,38 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_comment(&mut self) {
-        if self.peek() == Some(b'#') {
-            while self.peek().is_some() && !self.is_newline() {
-                self.bump(1);
-            }
+    fn skip_comment(&mut self) -> Result<(), Error> {
+        if self.peek() != Some(b'#') {
+            return Ok(());
         }
+
+        while let Some(b) = self.peek() {
+            if self.is_newline() {
+                break;
+            }
+
+            if matches!(b, b'\0'..=b'\x08' | b'\x0a'..=b'\x1f' | b'\x7f') {
+                return Err(self.error_here(ErrorKind::ControlCharacter));
+            }
+
+            self.bump(1);
+        }
+
+        Ok(())
     }
 
     /// Skip whitespace, comments and newlines.
-    fn skip_trivia(&mut self) {
+    fn skip_trivia(&mut self) -> Result<(), Error> {
         loop {
             self.skip_ws();
-            self.skip_comment();
+            self.skip_comment()?;
 
             if self.peek() == Some(b'\n') {
                 self.bump(1);
             } else if self.starts_with("\r\n") {
                 self.bump(2);
             } else {
-                break;
+                return Ok(());
             }
         }
     }
@@ -110,7 +126,7 @@ impl<'a> Parser<'a> {
     fn expect_line_end(&mut self) -> Result<(), Error> {
         let start = self.pos;
         self.skip_ws();
-        self.skip_comment();
+        self.skip_comment()?;
         let ok = self.peek().is_none() || self.is_newline();
         let end = self.pos;
         self.pos = start;
@@ -141,7 +157,7 @@ impl<'a> Parser<'a> {
 
         let suffix = loop {
             let start = self.pos;
-            self.skip_trivia();
+            self.skip_trivia()?;
             let prefix = self.slice(start);
 
             match self.peek() {
@@ -181,15 +197,7 @@ impl<'a> Parser<'a> {
                     current = if array {
                         self.push_table(table, last, start)?
                     } else {
-                        let id = self.descend(table, last, start, false, section, &rel)?;
-
-                        if let Some(Raw::Table { kind, .. }) = self.data.get_mut(id) {
-                            if matches!(kind, TableKind::Dotted { .. }) {
-                                *kind = TableKind::Header;
-                            }
-                        }
-
-                        id
+                        self.define_table(table, last, start)?
                     };
 
                     items.push(Item::Table {
@@ -227,36 +235,52 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Find or create the table `key` in `table`. Only the parents in a
-    /// table header may name an array of tables, meaning its last table.
+    fn lookup(&self, table: Id, key: &str, start: usize) -> Result<Option<Id>, Error> {
+        match self.data.get(table) {
+            Some(Raw::Table { entries, .. }) => {
+                Ok(entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id))
+            }
+            _ => Err(self.error(start, ErrorKind::NotATable)),
+        }
+    }
+
+    /// Find or create the table `key` in `table`, as a parent in a table
+    /// header if `header` is set, else as a parent in a dotted key.
     ///
-    /// A created table is dotted, written as `rel.key` in `section`.
+    /// A header may descend into any table that is not inline, and into the
+    /// last table of an array of tables. A dotted key may only descend into
+    /// tables without a header of their own, which it then defines. A
+    /// created table is dotted, written as `rel.key` in `section`.
     fn descend(
         &mut self,
         table: Id,
         key: &str,
         start: usize,
-        array: bool,
+        header: bool,
         section: Id,
         rel: &[Box<str>],
     ) -> Result<Id, Error> {
-        let existing = match self.data.get(table) {
-            Some(Raw::Table { entries, .. }) => {
-                entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id)
-            }
-            _ => return Err(self.error(start, ErrorKind::NotATable)),
-        };
-
-        if let Some(id) = existing {
-            return match self.data.get(id) {
-                Some(Raw::Table { .. }) => Ok(id),
-                Some(Raw::InlineTable { table, .. }) => Ok(*table),
-                Some(Raw::TableArray(tables)) if array => tables
-                    .last()
-                    .copied()
-                    .ok_or_else(|| self.error(start, ErrorKind::NotATable)),
-                _ => Err(self.error(start, ErrorKind::NotATable)),
+        if let Some(id) = self.lookup(table, key, start)? {
+            let kind = match self.data.get(id) {
+                Some(Raw::Table { .. }) if header => return Ok(id),
+                Some(Raw::Table {
+                    kind: TableKind::Dotted { .. },
+                    ..
+                }) => {
+                    self.dotted.insert(id);
+                    return Ok(id);
+                }
+                Some(Raw::TableArray(tables)) if header => match tables.last() {
+                    Some(&last) => return Ok(last),
+                    None => ErrorKind::NotATable,
+                },
+                Some(Raw::Table { .. } | Raw::TableArray(..) | Raw::InlineTable { .. }) => {
+                    ErrorKind::DuplicateKey
+                }
+                _ => ErrorKind::NotATable,
             };
+
+            return Err(self.error(start, kind));
         }
 
         let mut path = rel.to_vec();
@@ -267,19 +291,84 @@ impl<'a> Parser<'a> {
             kind: TableKind::Dotted { section, path },
         });
 
+        if !header {
+            self.dotted.insert(id);
+        }
+
         self.insert(table, key.into(), id, start)?;
         Ok(id)
+    }
+
+    /// Define the table `key` in `table` through a `[header]`. Only a table
+    /// created implicitly by the parents of an earlier header may be defined
+    /// again.
+    fn define_table(&mut self, table: Id, key: &str, start: usize) -> Result<Id, Error> {
+        let Some(id) = self.lookup(table, key, start)? else {
+            let id = self.data.insert(Raw::Table {
+                entries: Vec::new(),
+                kind: TableKind::Header,
+            });
+
+            self.insert(table, key.into(), id, start)?;
+            return Ok(id);
+        };
+
+        let implicit = !self.dotted.contains(&id);
+
+        let kind = match self.data.get_mut(id) {
+            Some(Raw::Table { kind, .. })
+                if implicit && matches!(kind, TableKind::Dotted { .. }) =>
+            {
+                let old = core::mem::replace(kind, TableKind::Header);
+
+                if let TableKind::Dotted { section, path } = old {
+                    self.rehome(section, &path, id);
+                }
+
+                return Ok(id);
+            }
+            Some(Raw::Table { .. } | Raw::TableArray(..) | Raw::InlineTable { .. }) => {
+                ErrorKind::DuplicateTable
+            }
+            _ => ErrorKind::NotATable,
+        };
+
+        Err(self.error(start, kind))
+    }
+
+    /// Move the implicit tables written as `path.rest` in `section` to the
+    /// section of `table`, which now has a header, as `rest`.
+    fn rehome(&mut self, section: Id, path: &[Box<str>], table: Id) {
+        for raw in self.data.values_mut() {
+            let Raw::Table {
+                kind:
+                    TableKind::Dotted {
+                        section: s,
+                        path: p,
+                    },
+                ..
+            } = raw
+            else {
+                continue;
+            };
+
+            let Some(rest) = p.strip_prefix(path).filter(|rest| !rest.is_empty()) else {
+                continue;
+            };
+
+            if *s != section {
+                continue;
+            }
+
+            *p = rest.to_vec();
+            *s = table;
+        }
     }
 
     /// Append a new table to the array of tables `key` in `table`, creating
     /// the array if it is missing.
     fn push_table(&mut self, table: Id, key: &str, start: usize) -> Result<Id, Error> {
-        let existing = match self.data.get(table) {
-            Some(Raw::Table { entries, .. }) => {
-                entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id)
-            }
-            _ => return Err(self.error(start, ErrorKind::NotATable)),
-        };
+        let existing = self.lookup(table, key, start)?;
 
         let id = self.data.insert(Raw::Table {
             entries: Vec::new(),
@@ -293,7 +382,12 @@ impl<'a> Parser<'a> {
         };
 
         let Some(Raw::TableArray(tables)) = self.data.get_mut(existing) else {
-            return Err(self.error(start, ErrorKind::NotATable));
+            let kind = match self.data.get(existing) {
+                Some(Raw::Table { .. } | Raw::InlineTable { .. }) => ErrorKind::DuplicateTable,
+                _ => ErrorKind::NotATable,
+            };
+
+            return Err(self.error(start, kind));
         };
 
         tables.push(id);
@@ -304,6 +398,10 @@ impl<'a> Parser<'a> {
         let Some(Raw::Table { entries, .. }) = self.data.get_mut(table) else {
             return Err(self.error(start, ErrorKind::NotATable));
         };
+
+        if entries.iter().any(|(k, _)| *k == key) {
+            return Err(self.error(start, ErrorKind::DuplicateKey));
+        }
 
         entries.push((key, value));
         Ok(())
@@ -465,6 +563,10 @@ impl<'a> Parser<'a> {
         match &*raw {
             "true" => return Ok(Raw::Bool(true)),
             "false" => return Ok(Raw::Bool(false)),
+            "inf" | "nan" => {}
+            _ if raw.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') => {
+                return Err(self.error(start, ErrorKind::ExpectedValue));
+            }
             _ => {}
         }
 
@@ -689,7 +791,7 @@ impl<'a> Parser<'a> {
 
         let trailing = loop {
             let start = self.pos;
-            self.skip_trivia();
+            self.skip_trivia()?;
             let prefix = self.slice(start);
 
             if self.peek() == Some(b']') {
@@ -700,7 +802,7 @@ impl<'a> Parser<'a> {
             let value = self.parse_value(depth.saturating_add(1))?;
 
             let start = self.pos;
-            self.skip_trivia();
+            self.skip_trivia()?;
             let suffix = self.slice(start);
 
             match self.peek() {
@@ -747,6 +849,10 @@ impl<'a> Parser<'a> {
             let prefix = self.slice(start);
 
             if self.peek() == Some(b'}') {
+                if items.last().is_some_and(|item: &InlineItem| item.comma) {
+                    return Err(self.error_here(ErrorKind::ExpectedKey));
+                }
+
                 self.bump(1);
                 break prefix;
             }

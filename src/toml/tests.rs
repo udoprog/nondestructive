@@ -156,8 +156,8 @@ fn errors() {
     assert_eq!(error("a = [1 2]"), ErrorKind::ExpectedArrayEnd);
     assert_eq!(error("a = 1\n[a]"), ErrorKind::NotATable);
     assert_eq!(error("a = []\n[[a]]"), ErrorKind::NotATable);
-    assert_eq!(error("[[a]]\n[a]"), ErrorKind::NotATable);
-    assert_eq!(error("[[t.a]]\n[t]\na.x = 1"), ErrorKind::NotATable);
+    assert_eq!(error("[[a]]\n[a]"), ErrorKind::DuplicateTable);
+    assert_eq!(error("[[t.a]]\n[t]\na.x = 1"), ErrorKind::DuplicateKey);
     assert_eq!(error("[[a] ]"), ErrorKind::ExpectedTableHeaderEnd);
     assert_eq!(error("a = 1979-02-29"), ErrorKind::InvalidDatetime);
     assert_eq!(error("a = 1979-05-27T07:32Z"), ErrorKind::InvalidDatetime);
@@ -170,4 +170,36 @@ fn errors() {
     );
     let deep = alloc::format!("a = {}", "[".repeat(200));
     assert_eq!(error(&deep), ErrorKind::TooDeep);
+    assert_eq!(error("a = 1 # \u{7f}"), ErrorKind::ControlCharacter);
+    assert_eq!(error("# a\rb"), ErrorKind::ControlCharacter);
+    assert_eq!(error("a = { b = 1, }"), ErrorKind::ExpectedKey);
+    assert_eq!(error("a = foo"), ErrorKind::ExpectedValue);
+}
+
+#[test]
+fn redefinitions() {
+    assert_eq!(error("a = 1\na = 2"), ErrorKind::DuplicateKey);
+    assert_eq!(error("a = 1\n\"\\u0061\" = 2"), ErrorKind::DuplicateKey);
+    assert_eq!(error("a = { b = 1, b = 2 }"), ErrorKind::DuplicateKey);
+    assert_eq!(error("a.b = 1\na = {}"), ErrorKind::DuplicateKey);
+    assert_eq!(error("a.b.c = 1\na.b = 2"), ErrorKind::DuplicateKey);
+    assert_eq!(error("a = { b = 1 }\na.c = 2"), ErrorKind::DuplicateKey);
+    assert_eq!(error("a = {}\n[a.b]"), ErrorKind::DuplicateKey);
+    assert_eq!(error("[a]\n[a]"), ErrorKind::DuplicateTable);
+    assert_eq!(error("[a.b]\n[a]\n[a]"), ErrorKind::DuplicateTable);
+    assert_eq!(error("[a]\nb.c = 1\n[a.b]"), ErrorKind::DuplicateTable);
+    assert_eq!(error("[a.b]\n[a]\nb.c = 1"), ErrorKind::DuplicateKey);
+    assert_eq!(
+        error("[a.b.c]\n[a]\nb.d = 1\n[a.b]"),
+        ErrorKind::DuplicateTable
+    );
+    assert_eq!(error("[[t.a]]\n[t]\na = 1"), ErrorKind::DuplicateKey);
+
+    // Defining a table created implicitly, sub-tables of dotted tables and
+    // dotted keys through implicit tables are fine.
+    roundtrip("[a.b.c]\n[a]\n[a.b]\n");
+    roundtrip("[a]\nb.c = 1\n[a.b.d]\n");
+    roundtrip("[a.b.c]\n[a]\nb.d = 1\n");
+    roundtrip("a = { b.c = 1, b.d = 2 }\n");
+    roundtrip("[[a]]\nb = 1\n[[a]]\nb = 2\n");
 }

@@ -181,6 +181,10 @@ impl Data {
         self.values.get(id.index())
     }
 
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut Raw> {
+        self.values.iter_mut()
+    }
+
     #[inline]
     pub(crate) fn get_mut(&mut self, id: Id) -> Option<&mut Raw> {
         self.values.get_mut(id.index())

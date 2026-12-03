@@ -95,6 +95,12 @@ pub enum ErrorKind {
     TooDeep,
     /// An invalid date or time.
     InvalidDatetime,
+    /// A key is defined more than once, or a table defined elsewhere, such
+    /// as an inline table or a `[header]` table, is extended through dotted
+    /// keys.
+    DuplicateKey,
+    /// A `[header]` defines a table which is already defined.
+    DuplicateTable,
 }
 
 impl fmt::Display for ErrorKind {
@@ -117,6 +123,8 @@ impl fmt::Display for ErrorKind {
             ErrorKind::NotATable => "key already holds a value which is not a table",
             ErrorKind::TooDeep => "values nested too deeply",
             ErrorKind::InvalidDatetime => "invalid date or time",
+            ErrorKind::DuplicateKey => "key is already defined",
+            ErrorKind::DuplicateTable => "table is already defined",
         };
 
         f.write_str(s)
