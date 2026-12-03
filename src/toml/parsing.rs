@@ -1,0 +1,807 @@
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Raw, StringKind};
+use crate::toml::document::Item;
+use crate::toml::{Document, Error, ErrorKind};
+
+/// Values nested deeper than this are rejected rather than risking the stack.
+const MAX_DEPTH: usize = 128;
+
+pub(crate) struct Parser<'a> {
+    input: &'a str,
+    pos: usize,
+    data: Data,
+}
+
+struct Key {
+    raw: Box<str>,
+    path: Vec<Box<str>>,
+}
+
+impl<'a> Parser<'a> {
+    pub(crate) fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            pos: 0,
+            data: Data::default(),
+        }
+    }
+
+    #[inline]
+    fn peek(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.pos).copied()
+    }
+
+    #[inline]
+    fn peek_at(&self, n: usize) -> Option<u8> {
+        self.input.as_bytes().get(self.pos.checked_add(n)?).copied()
+    }
+
+    #[inline]
+    fn starts_with(&self, s: &str) -> bool {
+        self.rest().starts_with(s)
+    }
+
+    #[inline]
+    fn rest(&self) -> &'a str {
+        self.input.get(self.pos..).unwrap_or_default()
+    }
+
+    #[inline]
+    fn bump(&mut self, n: usize) {
+        self.pos = self.pos.saturating_add(n).min(self.input.len());
+    }
+
+    #[inline]
+    fn slice(&self, start: usize) -> Box<str> {
+        self.input.get(start..self.pos).unwrap_or_default().into()
+    }
+
+    #[inline]
+    fn error(&self, start: usize, kind: ErrorKind) -> Error {
+        Error::new(start..self.pos, kind)
+    }
+
+    /// Error spanning the next character.
+    fn error_here(&mut self, kind: ErrorKind) -> Error {
+        let start = self.pos;
+        let len = self.rest().chars().next().map_or(0, char::len_utf8);
+        Error::new(start..start.saturating_add(len), kind)
+    }
+
+    fn is_newline(&self) -> bool {
+        matches!(self.peek(), Some(b'\n')) || self.starts_with("\r\n")
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b' ' | b'\t') = self.peek() {
+            self.bump(1);
+        }
+    }
+
+    fn skip_comment(&mut self) {
+        if self.peek() == Some(b'#') {
+            while self.peek().is_some() && !self.is_newline() {
+                self.bump(1);
+            }
+        }
+    }
+
+    /// Skip whitespace, comments and newlines.
+    fn skip_trivia(&mut self) {
+        loop {
+            self.skip_ws();
+            self.skip_comment();
+
+            if self.peek() == Some(b'\n') {
+                self.bump(1);
+            } else if self.starts_with("\r\n") {
+                self.bump(2);
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Check that only whitespace and a comment remain on the line, without
+    /// consuming them.
+    fn expect_line_end(&mut self) -> Result<(), Error> {
+        let start = self.pos;
+        self.skip_ws();
+        self.skip_comment();
+        let ok = self.peek().is_none() || self.is_newline();
+        let end = self.pos;
+        self.pos = start;
+
+        if !ok {
+            return Err(Error::new(end..end, ErrorKind::ExpectedNewline));
+        }
+
+        Ok(())
+    }
+
+    fn expect(&mut self, b: u8, kind: ErrorKind) -> Result<(), Error> {
+        if self.peek() != Some(b) {
+            return Err(self.error_here(kind));
+        }
+
+        self.bump(1);
+        Ok(())
+    }
+
+    pub(crate) fn parse_document(mut self) -> Result<Document, Error> {
+        let root = self.data.insert(Raw::Table(Vec::new()));
+        let mut current = root;
+        let mut items = Vec::new();
+
+        let suffix = loop {
+            let start = self.pos;
+            self.skip_trivia();
+            let prefix = self.slice(start);
+
+            match self.peek() {
+                None => break prefix,
+                Some(b'[') => {
+                    let start = self.pos;
+
+                    if self.peek_at(1) == Some(b'[') {
+                        self.bump(2);
+                        return Err(self.error(start, ErrorKind::UnsupportedArrayOfTables));
+                    }
+
+                    self.bump(1);
+                    self.skip_ws();
+                    let key = self.parse_key()?;
+                    self.skip_ws();
+                    self.expect(b']', ErrorKind::ExpectedTableHeaderEnd)?;
+
+                    let mut table = root;
+
+                    for segment in &key.path {
+                        table = self.descend(table, segment, start)?;
+                    }
+
+                    current = table;
+
+                    items.push(Item::Table {
+                        prefix,
+                        header: self.slice(start),
+                    });
+                }
+                Some(_) => {
+                    let (key, eq, value) = self.parse_key_value(current, 0)?;
+
+                    items.push(Item::KeyValue {
+                        prefix,
+                        key,
+                        eq,
+                        value,
+                    });
+                }
+            }
+
+            self.expect_line_end()?;
+        };
+
+        Ok(Document::from_parsed(self.data, root, items, suffix))
+    }
+
+    /// Find or create the table `key` in `table`.
+    fn descend(&mut self, table: Id, key: &str, start: usize) -> Result<Id, Error> {
+        let existing = match self.data.get(table) {
+            Some(Raw::Table(entries)) => {
+                entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id)
+            }
+            _ => return Err(self.error(start, ErrorKind::NotATable)),
+        };
+
+        if let Some(id) = existing {
+            return match self.data.get(id) {
+                Some(Raw::Table(..)) => Ok(id),
+                Some(Raw::InlineTable { table, .. }) => Ok(*table),
+                _ => Err(self.error(start, ErrorKind::NotATable)),
+            };
+        }
+
+        let id = self.data.insert(Raw::Table(Vec::new()));
+        self.insert(table, key.into(), id, start)?;
+        Ok(id)
+    }
+
+    fn insert(&mut self, table: Id, key: Box<str>, value: Id, start: usize) -> Result<(), Error> {
+        let Some(Raw::Table(entries)) = self.data.get_mut(table) else {
+            return Err(self.error(start, ErrorKind::NotATable));
+        };
+
+        entries.push((key, value));
+        Ok(())
+    }
+
+    /// Parse `key = value`, inserting the value into `table`.
+    fn parse_key_value(
+        &mut self,
+        table: Id,
+        depth: usize,
+    ) -> Result<(Box<str>, Box<str>, Id), Error> {
+        let start = self.pos;
+        let key = self.parse_key()?;
+
+        let eq_start = self.pos;
+        self.skip_ws();
+        self.expect(b'=', ErrorKind::ExpectedEq)?;
+        self.skip_ws();
+        let eq = self.slice(eq_start);
+
+        let value = self.parse_value(depth)?;
+
+        let Some((last, parents)) = key.path.split_last() else {
+            return Err(self.error(start, ErrorKind::ExpectedKey));
+        };
+
+        let mut table = table;
+
+        for segment in parents {
+            table = self.descend(table, segment, start)?;
+        }
+
+        self.insert(table, last.clone(), value, start)?;
+        Ok((key.raw, eq, value))
+    }
+
+    /// Parse a possibly dotted key.
+    fn parse_key(&mut self) -> Result<Key, Error> {
+        let start = self.pos;
+        let mut path = Vec::new();
+
+        loop {
+            path.push(self.parse_key_segment()?);
+
+            let save = self.pos;
+            self.skip_ws();
+
+            if self.peek() == Some(b'.') {
+                self.bump(1);
+                self.skip_ws();
+            } else {
+                self.pos = save;
+                break;
+            }
+        }
+
+        Ok(Key {
+            raw: self.slice(start),
+            path,
+        })
+    }
+
+    fn parse_key_segment(&mut self) -> Result<Box<str>, Error> {
+        let start = self.pos;
+
+        match self.peek() {
+            Some(b'"') => {
+                self.bump(1);
+                Ok(self.parse_basic(start, false)?.into())
+            }
+            Some(b'\'') => {
+                self.bump(1);
+                Ok(self.parse_literal(start, false)?.into())
+            }
+            _ => {
+                while let Some(b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') = self.peek()
+                {
+                    self.bump(1);
+                }
+
+                if self.pos == start {
+                    return Err(self.error_here(ErrorKind::ExpectedKey));
+                }
+
+                Ok(self.slice(start))
+            }
+        }
+    }
+
+    fn parse_value(&mut self, depth: usize) -> Result<Id, Error> {
+        let start = self.pos;
+
+        if depth > MAX_DEPTH {
+            return Err(self.error_here(ErrorKind::TooDeep));
+        }
+
+        let raw = match self.peek() {
+            Some(b'"') => {
+                let (kind, value) = if self.starts_with("\"\"\"") {
+                    self.bump(3);
+                    (StringKind::MultilineBasic, self.parse_basic(start, true)?)
+                } else {
+                    self.bump(1);
+                    (StringKind::Basic, self.parse_basic(start, false)?)
+                };
+
+                Raw::String {
+                    kind,
+                    raw: self.slice(start),
+                    value: value.into(),
+                }
+            }
+            Some(b'\'') => {
+                let (kind, value) = if self.starts_with("'''") {
+                    self.bump(3);
+                    (
+                        StringKind::MultilineLiteral,
+                        self.parse_literal(start, true)?,
+                    )
+                } else {
+                    self.bump(1);
+                    (StringKind::Literal, self.parse_literal(start, false)?)
+                };
+
+                Raw::String {
+                    kind,
+                    raw: self.slice(start),
+                    value: value.into(),
+                }
+            }
+            Some(b'[') => self.parse_array(depth)?,
+            Some(b'{') => self.parse_inline_table(depth)?,
+            Some(b'+' | b'-' | b'.' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_') => {
+                self.parse_token()?
+            }
+            _ => return Err(self.error_here(ErrorKind::ExpectedValue)),
+        };
+
+        Ok(self.data.insert(raw))
+    }
+
+    /// Parse a bare value: a boolean, number or date.
+    fn parse_token(&mut self) -> Result<Raw, Error> {
+        let start = self.pos;
+
+        while let Some(b'+' | b'-' | b'.' | b':' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_') =
+            self.peek()
+        {
+            self.bump(1);
+        }
+
+        let raw = self.slice(start);
+
+        match &*raw {
+            "true" => return Ok(Raw::Bool(true)),
+            "false" => return Ok(Raw::Bool(false)),
+            _ => {}
+        }
+
+        if is_datetime(&raw) {
+            return Err(self.error(start, ErrorKind::UnsupportedDatetime));
+        }
+
+        let bytes = raw.as_bytes();
+        let radix = matches!(bytes, [b'0', b'x' | b'o' | b'b', ..]);
+
+        if !radix
+            && bytes
+                .iter()
+                .any(|b| matches!(b, b'.' | b'e' | b'E' | b'i' | b'n'))
+        {
+            let Some(value) = parse_float(&raw) else {
+                return Err(self.error(start, ErrorKind::InvalidFloat));
+            };
+
+            return Ok(Raw::Float { raw, value });
+        }
+
+        match parse_integer(&raw) {
+            Ok(value) => Ok(Raw::Integer { raw, value }),
+            Err(kind) => Err(self.error(start, kind)),
+        }
+    }
+
+    /// Parse the rest of a basic string after its opening quotes.
+    fn parse_basic(&mut self, start: usize, multiline: bool) -> Result<String, Error> {
+        let mut out = String::new();
+
+        if multiline {
+            self.skip_newline();
+        }
+
+        loop {
+            let Some(c) = self.rest().chars().next() else {
+                return Err(self.error(start, ErrorKind::UnterminatedString));
+            };
+
+            match c {
+                '"' if !multiline => {
+                    self.bump(1);
+                    break;
+                }
+                '"' if self.starts_with("\"\"\"") => {
+                    self.close_multiline(b'"', &mut out)?;
+                    break;
+                }
+                '\\' => {
+                    let escape = self.pos;
+                    self.bump(1);
+
+                    if multiline && self.skip_line_ending_backslash() {
+                        continue;
+                    }
+
+                    let c = self.parse_escape(escape)?;
+                    out.push(c);
+                }
+                _ => self.string_char(c, start, multiline, &mut out)?,
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// Parse the rest of a literal string after its opening quotes.
+    fn parse_literal(&mut self, start: usize, multiline: bool) -> Result<String, Error> {
+        let mut out = String::new();
+
+        if multiline {
+            self.skip_newline();
+        }
+
+        loop {
+            let Some(c) = self.rest().chars().next() else {
+                return Err(self.error(start, ErrorKind::UnterminatedString));
+            };
+
+            match c {
+                '\'' if !multiline => {
+                    self.bump(1);
+                    break;
+                }
+                '\'' if self.starts_with("'''") => {
+                    self.close_multiline(b'\'', &mut out)?;
+                    break;
+                }
+                _ => self.string_char(c, start, multiline, &mut out)?,
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// Consume one character of string content.
+    fn string_char(
+        &mut self,
+        c: char,
+        start: usize,
+        multiline: bool,
+        out: &mut String,
+    ) -> Result<(), Error> {
+        if multiline && self.starts_with("\r\n") {
+            out.push_str("\r\n");
+            self.bump(2);
+            return Ok(());
+        }
+
+        match c {
+            '\n' if multiline => {}
+            '\n' => return Err(self.error(start, ErrorKind::UnterminatedString)),
+            '\t' => {}
+            '\0'..='\x1f' | '\x7f' => return Err(self.error_here(ErrorKind::ControlCharacter)),
+            _ => {}
+        }
+
+        out.push(c);
+        self.bump(c.len_utf8());
+        Ok(())
+    }
+
+    /// Close a multi-line string at a run of three to five quotes, the
+    /// quotes beyond three being content.
+    fn close_multiline(&mut self, quote: u8, out: &mut String) -> Result<(), Error> {
+        let start = self.pos;
+        let mut n = 0usize;
+
+        while self.peek() == Some(quote) {
+            n = n.saturating_add(1);
+            self.bump(1);
+        }
+
+        if n > 5 {
+            return Err(self.error(start, ErrorKind::UnterminatedString));
+        }
+
+        for _ in 3..n {
+            out.push(char::from(quote));
+        }
+
+        Ok(())
+    }
+
+    fn skip_newline(&mut self) {
+        if self.peek() == Some(b'\n') {
+            self.bump(1);
+        } else if self.starts_with("\r\n") {
+            self.bump(2);
+        }
+    }
+
+    /// After a backslash in a multi-line basic string: if only whitespace
+    /// remains on the line, skip it and all whitespace and newlines after.
+    fn skip_line_ending_backslash(&mut self) -> bool {
+        let save = self.pos;
+        self.skip_ws();
+
+        if !self.is_newline() {
+            self.pos = save;
+            return false;
+        }
+
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n')) || self.starts_with("\r\n") {
+            self.bump(1);
+        }
+
+        true
+    }
+
+    /// Parse an escape after its backslash.
+    fn parse_escape(&mut self, start: usize) -> Result<char, Error> {
+        let c = match self.peek() {
+            Some(b'b') => '\x08',
+            Some(b't') => '\t',
+            Some(b'n') => '\n',
+            Some(b'f') => '\x0c',
+            Some(b'r') => '\r',
+            Some(b'"') => '"',
+            Some(b'\\') => '\\',
+            Some(b'u') => return self.parse_unicode(start, 4),
+            Some(b'U') => return self.parse_unicode(start, 8),
+            _ => {
+                self.bump(1);
+                return Err(self.error(start, ErrorKind::InvalidEscape));
+            }
+        };
+
+        self.bump(1);
+        Ok(c)
+    }
+
+    fn parse_unicode(&mut self, start: usize, len: usize) -> Result<char, Error> {
+        self.bump(1);
+        let digits = self.rest().get(..len);
+        self.bump(len);
+
+        digits
+            .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|d| u32::from_str_radix(d, 16).ok())
+            .and_then(char::from_u32)
+            .ok_or_else(|| self.error(start, ErrorKind::InvalidEscape))
+    }
+
+    fn parse_array(&mut self, depth: usize) -> Result<Raw, Error> {
+        self.bump(1);
+        let mut items = Vec::new();
+
+        let trailing = loop {
+            let start = self.pos;
+            self.skip_trivia();
+            let prefix = self.slice(start);
+
+            if self.peek() == Some(b']') {
+                self.bump(1);
+                break prefix;
+            }
+
+            let value = self.parse_value(depth.saturating_add(1))?;
+
+            let start = self.pos;
+            self.skip_trivia();
+            let suffix = self.slice(start);
+
+            match self.peek() {
+                Some(b',') => {
+                    self.bump(1);
+                    items.push(ArrayItem {
+                        prefix,
+                        value,
+                        suffix,
+                        comma: true,
+                    });
+                }
+                Some(b']') => {
+                    self.bump(1);
+                    items.push(ArrayItem {
+                        prefix,
+                        value,
+                        suffix,
+                        comma: false,
+                    });
+                    break Box::default();
+                }
+                _ => return Err(self.error_here(ErrorKind::ExpectedArrayEnd)),
+            }
+        };
+
+        Ok(Raw::Array { items, trailing })
+    }
+
+    fn parse_inline_table(&mut self, depth: usize) -> Result<Raw, Error> {
+        self.bump(1);
+        let table = self.data.insert(Raw::Table(Vec::new()));
+        let mut items = Vec::new();
+
+        let trailing = loop {
+            let start = self.pos;
+            self.skip_ws();
+            let prefix = self.slice(start);
+
+            if self.peek() == Some(b'}') {
+                self.bump(1);
+                break prefix;
+            }
+
+            let (key, eq, value) = self.parse_key_value(table, depth.saturating_add(1))?;
+
+            let start = self.pos;
+            self.skip_ws();
+            let suffix = self.slice(start);
+
+            match self.peek() {
+                Some(b',') => {
+                    self.bump(1);
+                    items.push(InlineItem {
+                        prefix,
+                        key,
+                        eq,
+                        value,
+                        suffix,
+                        comma: true,
+                    });
+                }
+                Some(b'}') => {
+                    self.bump(1);
+                    items.push(InlineItem {
+                        prefix,
+                        key,
+                        eq,
+                        value,
+                        suffix,
+                        comma: false,
+                    });
+                    break Box::default();
+                }
+                _ => return Err(self.error_here(ErrorKind::ExpectedInlineTableEnd)),
+            }
+        };
+
+        Ok(Raw::InlineTable {
+            items,
+            trailing,
+            table,
+        })
+    }
+}
+
+/// Test if a bare token looks like a date or time.
+fn is_datetime(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    raw.contains(':')
+        || matches!(
+            b,
+            [b'0'..=b'9', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9', b'-', ..]
+        )
+}
+
+/// Check that `digits` are digits accepted by `is_digit` with single
+/// underscores only between them.
+fn valid_digits(digits: &str, is_digit: fn(u8) -> bool) -> bool {
+    let b = digits.as_bytes();
+
+    matches!(b.first(), Some(&d) if is_digit(d))
+        && matches!(b.last(), Some(&d) if is_digit(d))
+        && b.iter().all(|&d| d == b'_' || is_digit(d))
+        && !digits.contains("__")
+}
+
+fn parse_integer(raw: &str) -> Result<i64, ErrorKind> {
+    let (radix, digits, negative) = if let Some(d) = raw.strip_prefix("0x") {
+        (16, d, false)
+    } else if let Some(d) = raw.strip_prefix("0o") {
+        (8, d, false)
+    } else if let Some(d) = raw.strip_prefix("0b") {
+        (2, d, false)
+    } else if let Some(d) = raw.strip_prefix('-') {
+        (10, d, true)
+    } else {
+        (10, raw.strip_prefix('+').unwrap_or(raw), false)
+    };
+
+    let is_digit: fn(u8) -> bool = match radix {
+        16 => |b| b.is_ascii_hexdigit(),
+        8 => |b| matches!(b, b'0'..=b'7'),
+        2 => |b| matches!(b, b'0' | b'1'),
+        _ => |b| b.is_ascii_digit(),
+    };
+
+    if !valid_digits(digits, is_digit)
+        || (radix == 10 && digits.len() > 1 && digits.starts_with('0'))
+    {
+        return Err(ErrorKind::InvalidInteger);
+    }
+
+    let mut value = 0i64;
+
+    for c in digits.chars() {
+        let Some(d) = c.to_digit(radix) else {
+            continue;
+        };
+
+        let d = i64::from(d);
+
+        // Accumulate negative numbers as such so that `i64::MIN` fits.
+        value = value
+            .checked_mul(i64::from(radix))
+            .and_then(|v| {
+                if negative {
+                    v.checked_sub(d)
+                } else {
+                    v.checked_add(d)
+                }
+            })
+            .ok_or(ErrorKind::IntegerOverflow)?;
+    }
+
+    Ok(value)
+}
+
+fn parse_float(raw: &str) -> Option<f64> {
+    let unsigned = raw
+        .strip_prefix('+')
+        .or_else(|| raw.strip_prefix('-'))
+        .unwrap_or(raw);
+
+    match unsigned {
+        "inf" | "nan" => {
+            let value = if unsigned == "inf" {
+                f64::INFINITY
+            } else {
+                f64::NAN
+            };
+
+            return Some(if raw.starts_with('-') { -value } else { value });
+        }
+        _ => {}
+    }
+
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(n) => (unsigned.get(..n)?, Some(unsigned.get(n.checked_add(1)?..)?)),
+        None => (unsigned, None),
+    };
+
+    let (int, frac) = match mantissa.split_once('.') {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (mantissa, None),
+    };
+
+    let is_digit: fn(u8) -> bool = |b| b.is_ascii_digit();
+
+    if !valid_digits(int, is_digit) || (int.len() > 1 && int.starts_with('0')) {
+        return None;
+    }
+
+    if frac.is_some_and(|f| !valid_digits(f, is_digit)) {
+        return None;
+    }
+
+    if let Some(e) = exponent {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+
+        if !valid_digits(e, is_digit) {
+            return None;
+        }
+    }
+
+    if frac.is_none() && exponent.is_none() {
+        return None;
+    }
+
+    raw.replace('_', "").parse().ok()
+}

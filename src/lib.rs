@@ -10,6 +10,7 @@
 //! See the corresponding module for detailed documentation on how to use:
 //!
 //! * [YAML support][yaml].
+//! * [TOML support][toml], read-only for now.
 //!
 //! <br>
 //!
@@ -17,10 +18,11 @@
 //!
 //! The crate is `no_std`; these features select what it builds:
 //!
-//! * `default`: enables `std` and `yaml`.
+//! * `default`: enables `std`, `yaml` and `toml`.
 //! * `std`: links the standard library. Implies `alloc`.
 //! * `alloc`: links the `alloc` crate.
 //! * `yaml`: the [YAML module][yaml]. Implies `std`.
+//! * `toml`: the [TOML module][toml]. Implies `std`.
 //! * `serde`: [`serde`] support in the YAML module: values can be serialized,
 //!   and documents and values deserialized. Only takes effect together with
 //!   `yaml`.
@@ -203,6 +205,7 @@
 //! [Id]: crate::yaml::Id
 //! [`serde`]: https://docs.rs/serde
 //! [yaml]: crate::yaml
+//! [toml]: crate::toml
 
 #![deny(missing_docs)]
 #![allow(clippy::module_inception)]
@@ -221,3 +224,7 @@ extern crate alloc;
 #[cfg(feature = "yaml")]
 #[cfg_attr(doc_cfg, doc(cfg(feature = "yaml")))]
 pub mod yaml;
+
+#[cfg(feature = "toml")]
+#[cfg_attr(doc_cfg, doc(cfg(feature = "toml")))]
+pub mod toml;

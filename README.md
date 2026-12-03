@@ -13,6 +13,7 @@ structure, while allowing the document to be modified in place.
 See the corresponding module for detailed documentation on how to use:
 
 * [YAML support][yaml].
+* [TOML support][toml], read-only for now.
 
 <br>
 
@@ -20,10 +21,11 @@ See the corresponding module for detailed documentation on how to use:
 
 The crate is `no_std`; these features select what it builds:
 
-* `default`: enables `std` and `yaml`.
+* `default`: enables `std`, `yaml` and `toml`.
 * `std`: links the standard library. Implies `alloc`.
 * `alloc`: links the `alloc` crate.
 * `yaml`: the [YAML module][yaml]. Implies `std`.
+* `toml`: the [TOML module][toml]. Implies `std`.
 * `serde`: [`serde`] support in the YAML module: values can be serialized,
   and documents and values deserialized. Only takes effect together with
   `yaml`.
@@ -203,3 +205,4 @@ assert_eq!(
 [Id]: https://docs.rs/nondestructive/latest/nondestructive/yaml/struct.Id.html
 [`serde`]: https://docs.rs/serde
 [yaml]: https://docs.rs/nondestructive/latest/nondestructive/yaml/index.html
+[toml]: https://docs.rs/nondestructive/latest/nondestructive/toml/index.html

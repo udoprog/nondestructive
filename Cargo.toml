@@ -9,13 +9,14 @@ documentation = "https://docs.rs/nondestructive"
 readme = "README.md"
 repository = "https://github.com/udoprog/nondestructive"
 license = "MIT OR Apache-2.0"
-keywords = ["yaml"]
+keywords = ["yaml", "toml"]
 categories = ["encoding", "parser-implementations"]
-exclude = ["/tests/yaml-test-suite"]
+exclude = ["/tests/yaml-test-suite", "/tests/toml-test"]
 
 [features]
-default = ["std", "yaml"]
+default = ["std", "yaml", "toml"]
 yaml = ["std"]
+toml = ["std"]
 serde = ["dep:serde", "bstr/serde"]
 serde-edits = ["std", "dep:serde", "bstr/serde", "serde?/derive", "slab/serde"]
 musli02 = ["dep:musli-core02"]

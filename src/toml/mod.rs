@@ -1,0 +1,106 @@
+//! Support for non-destructive TOML editing.
+//!
+//! TOML is parsed with [`from_slice`], which returns a [`Document`]. It is
+//! written back through its [`std::fmt::Display`] and
+//! [`write_to`][Document::write_to] implementations, which reproduce the
+//! input byte for byte, whitespace and comments included.
+//!
+//! Values are reached from the root table through [`Document::as_ref`]. A
+//! table is the same [`Table`] whether it comes from a `[table]` header,
+//! dotted keys or an inline table.
+//!
+//! ## Specification compliance
+//!
+//! This module is read-only and does not yet support all of [TOML 1.0]:
+//!
+//! * Arrays of tables (`[[table]]`) and dates and times are errors.
+//! * Some invalid input is accepted, such as duplicate keys or tables and
+//!   trailing commas or newlines in inline tables.
+//!
+//! # Examples
+//!
+//! ```
+//! use anyhow::Context;
+//! use nondestructive::toml;
+//!
+//! let doc = toml::from_slice(
+//!     r#"
+//!     [package]
+//!     name = "nondestructive" # The name.
+//!     "#
+//! )?;
+//!
+//! let root = doc.as_ref().as_table().context("missing root")?;
+//! let package = root.get("package").and_then(|v| v.as_table()).context("missing package")?;
+//! assert_eq!(package.get("name").and_then(|v| v.as_str()), Some("nondestructive"));
+//! # Ok::<_, anyhow::Error>(())
+//! ```
+//!
+//! [TOML 1.0]: https://toml.io/en/v1.0.0
+
+#[cfg(test)]
+mod tests;
+
+mod parsing;
+
+mod any;
+pub use self::any::Any;
+
+mod array;
+pub use self::array::Array;
+
+mod data;
+pub use self::data::{Id, StringKind};
+
+mod document;
+pub use self::document::Document;
+
+mod error;
+pub use self::error::{Error, ErrorKind};
+
+mod table;
+pub use self::table::Table;
+
+mod value;
+pub use self::value::Value;
+
+/// Iterators over the contents of tables and arrays.
+pub mod iter {
+    pub use super::array::Iter as ArrayIter;
+    pub use super::table::Iter as TableIter;
+}
+
+/// Parse a TOML document.
+///
+/// # Errors
+///
+/// Errors if the input is not TOML this module can read.
+///
+/// # Examples
+///
+/// ```
+/// use anyhow::Context;
+/// use nondestructive::toml;
+///
+/// let doc = toml::from_slice("answer = 42")?;
+/// let root = doc.as_ref().as_table().context("missing root")?;
+/// assert_eq!(root.get("answer").and_then(|v| v.as_i64()), Some(42));
+/// # Ok::<_, anyhow::Error>(())
+/// ```
+pub fn from_slice<D>(input: D) -> Result<Document, Error>
+where
+    D: AsRef<[u8]>,
+{
+    let input = input.as_ref();
+
+    let input = match core::str::from_utf8(input) {
+        Ok(input) => input,
+        Err(error) => {
+            let start = error.valid_up_to();
+            let end = start.saturating_add(error.error_len().unwrap_or(1));
+            return Err(Error::new(start..end, ErrorKind::InvalidUtf8));
+        }
+    };
+
+    parsing::Parser::new(input).parse_document()
+}
