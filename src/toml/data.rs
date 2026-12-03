@@ -4,6 +4,8 @@ use core::num::NonZeroUsize;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::toml::Datetime;
+
 /// An opaque identifier for a value inside of a [`Document`].
 ///
 /// Is constructed through [`Value::id`], [`Table::id`] or [`Array::id`] and
@@ -85,6 +87,10 @@ pub(crate) enum Raw {
         value: f64,
     },
     Bool(bool),
+    Datetime {
+        raw: Box<str>,
+        value: Datetime,
+    },
     Array {
         items: Vec<ArrayItem>,
         trailing: Box<str>,
@@ -94,6 +100,9 @@ pub(crate) enum Raw {
         trailing: Box<str>,
         table: Id,
     },
+    /// An array of tables, built from `[[table]]` headers. Like
+    /// [`Raw::Table`] it has no text of its own.
+    TableArray(Vec<Id>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -125,8 +134,11 @@ impl Data {
         };
 
         match raw {
-            Raw::Table(..) => {}
-            Raw::String { raw, .. } | Raw::Integer { raw, .. } | Raw::Float { raw, .. } => {
+            Raw::Table(..) | Raw::TableArray(..) => {}
+            Raw::String { raw, .. }
+            | Raw::Integer { raw, .. }
+            | Raw::Float { raw, .. }
+            | Raw::Datetime { raw, .. } => {
                 out.write_str(raw)?;
             }
             Raw::Bool(b) => out.write_str(if *b { "true" } else { "false" })?,

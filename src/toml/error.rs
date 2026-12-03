@@ -93,10 +93,8 @@ pub enum ErrorKind {
     NotATable,
     /// Values nested too deeply.
     TooDeep,
-    /// Arrays of tables (`[[table]]`) are not supported yet.
-    UnsupportedArrayOfTables,
-    /// Dates and times are not supported yet.
-    UnsupportedDatetime,
+    /// An invalid date or time.
+    InvalidDatetime,
 }
 
 impl fmt::Display for ErrorKind {
@@ -118,8 +116,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidFloat => "invalid float",
             ErrorKind::NotATable => "key already holds a value which is not a table",
             ErrorKind::TooDeep => "values nested too deeply",
-            ErrorKind::UnsupportedArrayOfTables => "arrays of tables are not supported",
-            ErrorKind::UnsupportedDatetime => "dates and times are not supported",
+            ErrorKind::InvalidDatetime => "invalid date or time",
         };
 
         f.write_str(s)

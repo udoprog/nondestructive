@@ -84,6 +84,63 @@ fn tables() {
 }
 
 #[test]
+fn arrays_of_tables() {
+    let doc = roundtrip("[[a]]\nx = 1\n[a.b]\ny = 2\n\n[[a]] # two\n[[a.c]]\n[[ a . c ]]\nz = 3\n");
+    let root = doc.as_ref().as_table().unwrap();
+    let a = root.get("a").unwrap().as_array().unwrap();
+    assert_eq!(a.len(), 2);
+    assert_eq!(root.get("a").unwrap().to_string(), "");
+
+    let first = a.get(0).unwrap().as_table().unwrap();
+    assert_eq!(first.get("x").unwrap().as_i64(), Some(1));
+    let b = first.get("b").unwrap().as_table().unwrap();
+    assert_eq!(b.get("y").unwrap().as_i64(), Some(2));
+
+    let second = a.iter().next_back().unwrap().as_table().unwrap();
+    let c = second.get("c").unwrap().as_array().unwrap();
+    assert_eq!(c.len(), 2);
+    let z = c.get(1).unwrap().as_table().unwrap().get("z").unwrap();
+    assert_eq!(z.as_i64(), Some(3));
+}
+
+#[test]
+fn datetimes() {
+    let doc = roundtrip(
+        "odt = 1979-05-27T07:32:00.999999-07:30\nspace = 1979-05-27 00:32:00z\n\
+         ldt = 1979-05-27t07:32:00\nld = 2000-02-29 # leap\nlt = 00:32:00.1234567891\n\
+         leap = 1990-12-31T23:59:60Z\n",
+    );
+    let root = doc.as_ref().as_table().unwrap();
+    let get = |k| root.get(k).unwrap();
+    let dt = |k| get(k).as_datetime().unwrap();
+
+    let odt = dt("odt");
+    assert_eq!(
+        odt.date,
+        Some(toml::Date {
+            year: 1979,
+            month: 5,
+            day: 27
+        })
+    );
+    assert_eq!(odt.time.unwrap().nanosecond, 999_999_000);
+    assert_eq!(odt.offset, Some(toml::Offset::Minutes(-450)));
+    assert_eq!(odt.to_string(), "1979-05-27T07:32:00.999999-07:30");
+
+    assert_eq!(get("space").to_string(), "1979-05-27 00:32:00z");
+    assert_eq!(dt("space").to_string(), "1979-05-27T00:32:00Z");
+    assert_eq!(dt("ldt").offset, None);
+    assert_eq!(dt("ldt").to_string(), "1979-05-27T07:32:00");
+    assert_eq!(dt("ld").time, None);
+    assert_eq!(dt("ld").to_string(), "2000-02-29");
+    assert_eq!(dt("lt").date, None);
+    assert_eq!(dt("lt").time.unwrap().nanosecond, 123_456_789);
+    assert_eq!(dt("lt").to_string(), "00:32:00.123456789");
+    assert_eq!(dt("leap").time.unwrap().second, 60);
+    assert!(matches!(get("ld").as_any(), Any::Datetime(..)));
+}
+
+#[test]
 fn errors() {
     assert_eq!(error("a = 1 b = 2"), ErrorKind::ExpectedNewline);
     assert_eq!(error("a 1"), ErrorKind::ExpectedEq);
@@ -96,8 +153,14 @@ fn errors() {
     assert_eq!(error("a = 1."), ErrorKind::InvalidFloat);
     assert_eq!(error("a = [1 2]"), ErrorKind::ExpectedArrayEnd);
     assert_eq!(error("a = 1\n[a]"), ErrorKind::NotATable);
-    assert_eq!(error("[[a]]"), ErrorKind::UnsupportedArrayOfTables);
-    assert_eq!(error("a = 1979-05-27"), ErrorKind::UnsupportedDatetime);
+    assert_eq!(error("a = []\n[[a]]"), ErrorKind::NotATable);
+    assert_eq!(error("[[a]]\n[a]"), ErrorKind::NotATable);
+    assert_eq!(error("[[t.a]]\n[t]\na.x = 1"), ErrorKind::NotATable);
+    assert_eq!(error("[[a] ]"), ErrorKind::ExpectedTableHeaderEnd);
+    assert_eq!(error("a = 1979-02-29"), ErrorKind::InvalidDatetime);
+    assert_eq!(error("a = 1979-05-27T07:32Z"), ErrorKind::InvalidDatetime);
+    assert_eq!(error("a = 07:32:00Z"), ErrorKind::InvalidDatetime);
+    assert_eq!(error("a = 07:32:00."), ErrorKind::InvalidDatetime);
     assert_eq!(error("a = \"\u{1}\""), ErrorKind::ControlCharacter);
     assert_eq!(
         toml::from_slice(b"a = '\xff'").unwrap_err().kind(),

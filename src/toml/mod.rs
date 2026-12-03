@@ -11,11 +11,13 @@
 //!
 //! ## Specification compliance
 //!
-//! This module is read-only and does not yet support all of [TOML 1.0]:
+//! This module is read-only and reads all of [TOML 1.0], but some invalid
+//! input is accepted, such as duplicate keys or tables and trailing commas or
+//! newlines in inline tables.
 //!
-//! * Arrays of tables (`[[table]]`) and dates and times are errors.
-//! * Some invalid input is accepted, such as duplicate keys or tables and
-//!   trailing commas or newlines in inline tables.
+//! An array of tables (`[[table]]`) is an [`Array`] of [`Table`]s. Dates and
+//! times are [`Datetime`]s, and their text as written is the [`Value`]'s
+//! [`Display`][std::fmt::Display].
 //!
 //! # Examples
 //!
@@ -51,6 +53,9 @@ pub use self::array::Array;
 
 mod data;
 pub use self::data::{Id, StringKind};
+
+mod datetime;
+pub use self::datetime::{Date, Datetime, Offset, Time};
 
 mod document;
 pub use self::document::Document;

@@ -4,7 +4,8 @@ use core::slice;
 use crate::toml::data::{ArrayItem, Data, Id, Raw};
 use crate::toml::Value;
 
-/// An array, like `[1, 2, 3]`.
+/// An array, like `[1, 2, 3]`, or an array of tables from `[[table]]`
+/// headers.
 ///
 /// # Examples
 ///
@@ -30,10 +31,11 @@ impl<'a> Array<'a> {
         Self { data, id }
     }
 
-    fn items(&self) -> &'a [ArrayItem] {
+    fn items(&self) -> Items<'a> {
         match self.data.get(self.id) {
-            Some(Raw::Array { items, .. }) => items,
-            _ => &[],
+            Some(Raw::Array { items, .. }) => Items::Inline(items),
+            Some(Raw::TableArray(tables)) => Items::Tables(tables),
+            _ => Items::Inline(&[]),
         }
     }
 
@@ -59,8 +61,12 @@ impl<'a> Array<'a> {
     /// Get the value at the given index.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<Value<'a>> {
-        let item = self.items().get(index)?;
-        Some(Value::new(self.data, item.value))
+        let id = match self.items() {
+            Items::Inline(items) => items.get(index)?.value,
+            Items::Tables(tables) => *tables.get(index)?,
+        };
+
+        Some(Value::new(self.data, id))
     }
 
     /// Iterate over the values of the array.
@@ -68,7 +74,10 @@ impl<'a> Array<'a> {
     pub fn iter(&self) -> Iter<'a> {
         Iter {
             data: self.data,
-            iter: self.items().iter(),
+            iter: match self.items() {
+                Items::Inline(items) => IterInner::Inline(items.iter()),
+                Items::Tables(tables) => IterInner::Tables(tables.iter()),
+            },
         }
     }
 }
@@ -99,10 +108,34 @@ impl fmt::Debug for Array<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Items<'a> {
+    Inline(&'a [ArrayItem]),
+    Tables(&'a [Id]),
+}
+
+impl Items<'_> {
+    fn len(self) -> usize {
+        match self {
+            Items::Inline(items) => items.len(),
+            Items::Tables(tables) => tables.len(),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+}
+
+enum IterInner<'a> {
+    Inline(slice::Iter<'a, ArrayItem>),
+    Tables(slice::Iter<'a, Id>),
+}
+
 /// An iterator over the values of an [`Array`].
 pub struct Iter<'a> {
     data: &'a Data,
-    iter: slice::Iter<'a, ArrayItem>,
+    iter: IterInner<'a>,
 }
 
 impl<'a> Iterator for Iter<'a> {
@@ -110,21 +143,32 @@ impl<'a> Iterator for Iter<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let item = self.iter.next()?;
-        Some(Value::new(self.data, item.value))
+        let id = match &mut self.iter {
+            IterInner::Inline(iter) => iter.next()?.value,
+            IterInner::Tables(iter) => *iter.next()?,
+        };
+
+        Some(Value::new(self.data, id))
     }
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.iter.size_hint()
+        match &self.iter {
+            IterInner::Inline(iter) => iter.size_hint(),
+            IterInner::Tables(iter) => iter.size_hint(),
+        }
     }
 }
 
 impl DoubleEndedIterator for Iter<'_> {
     #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
-        let item = self.iter.next_back()?;
-        Some(Value::new(self.data, item.value))
+        let id = match &mut self.iter {
+            IterInner::Inline(iter) => iter.next_back()?.value,
+            IterInner::Tables(iter) => *iter.next_back()?,
+        };
+
+        Some(Value::new(self.data, id))
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::toml::{Array, Table};
+use crate::toml::{Array, Datetime, Table};
 
 /// The type of a [`Value`], with its contents.
 ///
@@ -11,7 +11,7 @@ use crate::toml::{Array, Table};
 pub enum Any<'a> {
     /// A [`Table`], either a `[table]` or an inline table.
     Table(Table<'a>),
-    /// An [`Array`].
+    /// An [`Array`], either an inline array or an array of tables.
     Array(Array<'a>),
     /// A string, decoded.
     String(&'a str),
@@ -21,4 +21,6 @@ pub enum Any<'a> {
     Float(f64),
     /// A boolean.
     Bool(bool),
+    /// A date, time or both.
+    Datetime(Datetime),
 }

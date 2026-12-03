@@ -1,7 +1,7 @@
 use core::fmt;
 
 use crate::toml::data::{Data, Id, Raw, StringKind};
-use crate::toml::{Any, Array, Table};
+use crate::toml::{Any, Array, Datetime, Table};
 
 /// A value inside of a [`Document`].
 ///
@@ -53,7 +53,10 @@ impl<'a> Value<'a> {
             Some(Raw::Integer { value, .. }) => Any::Integer(*value),
             Some(Raw::Float { value, .. }) => Any::Float(*value),
             Some(Raw::Bool(b)) => Any::Bool(*b),
-            Some(Raw::Array { .. }) => Any::Array(Array::new(self.data, self.id)),
+            Some(Raw::Datetime { value, .. }) => Any::Datetime(*value),
+            Some(Raw::Array { .. } | Raw::TableArray(..)) => {
+                Any::Array(Array::new(self.data, self.id))
+            }
         }
     }
 
@@ -67,7 +70,8 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// Get the value as an [`Array`].
+    /// Get the value as an [`Array`], either an inline array or an array of
+    /// tables.
     ///
     /// # Examples
     ///
@@ -84,7 +88,7 @@ impl<'a> Value<'a> {
     #[must_use]
     pub fn as_array(&self) -> Option<Array<'a>> {
         match self.raw()? {
-            Raw::Array { .. } => Some(Array::new(self.data, self.id)),
+            Raw::Array { .. } | Raw::TableArray(..) => Some(Array::new(self.data, self.id)),
             _ => None,
         }
     }
@@ -151,10 +155,32 @@ impl<'a> Value<'a> {
             _ => None,
         }
     }
+
+    /// Get the value of a date, time or date-time.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = 07:32:00.5")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let time = root.get("a").and_then(|v| v.as_datetime()?.time).context("missing time")?;
+    /// assert_eq!((time.hour, time.nanosecond), (7, 500_000_000));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn as_datetime(&self) -> Option<Datetime> {
+        match self.raw()? {
+            Raw::Datetime { value, .. } => Some(*value),
+            _ => None,
+        }
+    }
 }
 
-/// Writes the value as it appears in the source. A `[table]` has no text of
-/// its own and is written as nothing.
+/// Writes the value as it appears in the source. A `[table]` or an array of
+/// tables has no text of its own and is written as nothing.
 ///
 /// # Examples
 ///

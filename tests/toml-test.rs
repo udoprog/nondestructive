@@ -360,6 +360,16 @@ fn to_json(value: &toml::Value<'_>) -> Result<J, String> {
         toml::Any::Integer(n) => tagged("integer", &n.to_string()),
         toml::Any::Float(f) => tagged("float", &f.to_string()),
         toml::Any::Bool(b) => tagged("bool", &b.to_string()),
+        toml::Any::Datetime(dt) => {
+            let ty = match (dt.date, dt.time, dt.offset) {
+                (Some(_), Some(_), Some(_)) => "datetime",
+                (Some(_), Some(_), None) => "datetime-local",
+                (Some(_), None, _) => "date-local",
+                _ => "time-local",
+            };
+
+            tagged(ty, &dt.to_string())
+        }
         any => return Err(format!("unsupported value: {any:?}")),
     })
 }

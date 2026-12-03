@@ -3,6 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Raw, StringKind};
+use crate::toml::datetime;
 use crate::toml::document::Item;
 use crate::toml::{Document, Error, ErrorKind};
 
@@ -145,25 +146,32 @@ impl<'a> Parser<'a> {
                 None => break prefix,
                 Some(b'[') => {
                     let start = self.pos;
-
-                    if self.peek_at(1) == Some(b'[') {
-                        self.bump(2);
-                        return Err(self.error(start, ErrorKind::UnsupportedArrayOfTables));
-                    }
-
-                    self.bump(1);
+                    let array = self.peek_at(1) == Some(b'[');
+                    self.bump(if array { 2 } else { 1 });
                     self.skip_ws();
                     let key = self.parse_key()?;
                     self.skip_ws();
                     self.expect(b']', ErrorKind::ExpectedTableHeaderEnd)?;
 
-                    let mut table = root;
-
-                    for segment in &key.path {
-                        table = self.descend(table, segment, start)?;
+                    if array {
+                        self.expect(b']', ErrorKind::ExpectedTableHeaderEnd)?;
                     }
 
-                    current = table;
+                    let Some((last, parents)) = key.path.split_last() else {
+                        return Err(self.error(start, ErrorKind::ExpectedKey));
+                    };
+
+                    let mut table = root;
+
+                    for segment in parents {
+                        table = self.descend(table, segment, start, true)?;
+                    }
+
+                    current = if array {
+                        self.push_table(table, last, start)?
+                    } else {
+                        self.descend(table, last, start, false)?
+                    };
 
                     items.push(Item::Table {
                         prefix,
@@ -188,8 +196,9 @@ impl<'a> Parser<'a> {
         Ok(Document::from_parsed(self.data, root, items, suffix))
     }
 
-    /// Find or create the table `key` in `table`.
-    fn descend(&mut self, table: Id, key: &str, start: usize) -> Result<Id, Error> {
+    /// Find or create the table `key` in `table`. Only the parents in a
+    /// table header may name an array of tables, meaning its last table.
+    fn descend(&mut self, table: Id, key: &str, start: usize, array: bool) -> Result<Id, Error> {
         let existing = match self.data.get(table) {
             Some(Raw::Table(entries)) => {
                 entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id)
@@ -201,12 +210,42 @@ impl<'a> Parser<'a> {
             return match self.data.get(id) {
                 Some(Raw::Table(..)) => Ok(id),
                 Some(Raw::InlineTable { table, .. }) => Ok(*table),
+                Some(Raw::TableArray(tables)) if array => tables
+                    .last()
+                    .copied()
+                    .ok_or_else(|| self.error(start, ErrorKind::NotATable)),
                 _ => Err(self.error(start, ErrorKind::NotATable)),
             };
         }
 
         let id = self.data.insert(Raw::Table(Vec::new()));
         self.insert(table, key.into(), id, start)?;
+        Ok(id)
+    }
+
+    /// Append a new table to the array of tables `key` in `table`, creating
+    /// the array if it is missing.
+    fn push_table(&mut self, table: Id, key: &str, start: usize) -> Result<Id, Error> {
+        let existing = match self.data.get(table) {
+            Some(Raw::Table(entries)) => {
+                entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id)
+            }
+            _ => return Err(self.error(start, ErrorKind::NotATable)),
+        };
+
+        let id = self.data.insert(Raw::Table(Vec::new()));
+
+        let Some(existing) = existing else {
+            let array = self.data.insert(Raw::TableArray(alloc::vec![id]));
+            self.insert(table, key.into(), array, start)?;
+            return Ok(id);
+        };
+
+        let Some(Raw::TableArray(tables)) = self.data.get_mut(existing) else {
+            return Err(self.error(start, ErrorKind::NotATable));
+        };
+
+        tables.push(id);
         Ok(id)
     }
 
@@ -243,7 +282,7 @@ impl<'a> Parser<'a> {
         let mut table = table;
 
         for segment in parents {
-            table = self.descend(table, segment, start)?;
+            table = self.descend(table, segment, start, false)?;
         }
 
         self.insert(table, last.clone(), value, start)?;
@@ -358,11 +397,17 @@ impl<'a> Parser<'a> {
     /// Parse a bare value: a boolean, number or date.
     fn parse_token(&mut self) -> Result<Raw, Error> {
         let start = self.pos;
+        self.bump_token();
 
-        while let Some(b'+' | b'-' | b'.' | b':' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_') =
-            self.peek()
+        // A date followed by a space and a time is one date-time.
+        if is_date(self.input.get(start..self.pos).unwrap_or_default())
+            && self.peek() == Some(b' ')
+            && self.peek_at(1).is_some_and(|b| b.is_ascii_digit())
+            && self.peek_at(2).is_some_and(|b| b.is_ascii_digit())
+            && self.peek_at(3) == Some(b':')
         {
             self.bump(1);
+            self.bump_token();
         }
 
         let raw = self.slice(start);
@@ -374,7 +419,11 @@ impl<'a> Parser<'a> {
         }
 
         if is_datetime(&raw) {
-            return Err(self.error(start, ErrorKind::UnsupportedDatetime));
+            let Some(value) = datetime::parse(&raw) else {
+                return Err(self.error(start, ErrorKind::InvalidDatetime));
+            };
+
+            return Ok(Raw::Datetime { raw, value });
         }
 
         let bytes = raw.as_bytes();
@@ -395,6 +444,14 @@ impl<'a> Parser<'a> {
         match parse_integer(&raw) {
             Ok(value) => Ok(Raw::Integer { raw, value }),
             Err(kind) => Err(self.error(start, kind)),
+        }
+    }
+
+    fn bump_token(&mut self) {
+        while let Some(b'+' | b'-' | b'.' | b':' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_') =
+            self.peek()
+        {
+            self.bump(1);
         }
     }
 
@@ -688,6 +745,25 @@ fn is_datetime(raw: &str) -> bool {
             b,
             [b'0'..=b'9', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9', b'-', ..]
         )
+}
+
+/// Test if a bare token is exactly a date, like `1979-05-27`.
+fn is_date(raw: &str) -> bool {
+    matches!(
+        raw.as_bytes(),
+        [
+            b'0'..=b'9',
+            b'0'..=b'9',
+            b'0'..=b'9',
+            b'0'..=b'9',
+            b'-',
+            b'0'..=b'9',
+            b'0'..=b'9',
+            b'-',
+            b'0'..=b'9',
+            b'0'..=b'9'
+        ]
+    )
 }
 
 /// Check that `digits` are digits accepted by `is_digit` with single
