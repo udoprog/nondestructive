@@ -40,6 +40,19 @@ impl<'a> Array<'a> {
     }
 
     /// Get the opaque [`Id`] of the array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = [1, 2, 3]")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_array()).context("missing a")?;
+    /// assert_eq!(doc.value(a.id()).as_array().map(|a| a.len()), Some(3));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn id(&self) -> Id {
@@ -47,18 +60,58 @@ impl<'a> Array<'a> {
     }
 
     /// Get the number of values in the array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = [1, 2, 3]\n[[b]]\n[[b]]\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_array()).map(|a| a.len()), Some(3));
+    /// assert_eq!(root.get("b").and_then(|v| v.as_array()).map(|a| a.len()), Some(2));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn len(&self) -> usize {
         self.items().len()
     }
 
     /// Test if the array is empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = []\nb = [1]")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_array()).map(|a| a.is_empty()), Some(true));
+    /// assert_eq!(root.get("b").and_then(|v| v.as_array()).map(|a| a.is_empty()), Some(false));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items().is_empty()
     }
 
     /// Get the value at the given index.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = [1, 2, 3]")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_array()).context("missing a")?;
+    /// assert_eq!(a.get(2).and_then(|v| v.as_i64()), Some(3));
+    /// assert!(a.get(3).is_none());
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn get(&self, index: usize) -> Option<Value<'a>> {
         let id = match self.items() {
@@ -69,7 +122,59 @@ impl<'a> Array<'a> {
         Some(Value::new(self.data, id))
     }
 
+    /// Get the first value of the array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = [1, 2, 3]")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_array()).context("missing a")?;
+    /// assert_eq!(a.first().and_then(|v| v.as_i64()), Some(1));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn first(&self) -> Option<Value<'a>> {
+        self.get(0)
+    }
+
+    /// Get the last value of the array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = [1, 2, 3]")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_array()).context("missing a")?;
+    /// assert_eq!(a.last().and_then(|v| v.as_i64()), Some(3));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn last(&self) -> Option<Value<'a>> {
+        self.get(self.len().checked_sub(1)?)
+    }
+
     /// Iterate over the values of the array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[[a]]\nb = 1\n[[a]]\nb = 2\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_array()).context("missing a")?;
+    /// let values = a.iter().filter_map(|v| v.as_table()?.get("b")?.as_i64()).collect::<Vec<_>>();
+    /// assert_eq!(values, [1, 2]);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn iter(&self) -> Iter<'a> {
         Iter {

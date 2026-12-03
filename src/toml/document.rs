@@ -82,6 +82,20 @@ impl Document {
     ///
     /// An identifier from another document gives an unspecified value, which
     /// might be absent so that every edit does nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1\nb = 2\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let id = root.get("b").context("missing b")?.id();
+    /// doc.value_mut(id).set_i64(3);
+    /// assert_eq!(doc.to_string(), "a = 1\nb = 3\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn value_mut(&mut self, id: Id) -> ValueMut<'_> {

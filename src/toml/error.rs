@@ -17,6 +17,17 @@ impl Error {
     }
 
     /// Get the range of the input span.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let error = toml::from_slice("a = 1 b = 2\n").unwrap_err();
+    /// assert_eq!(error.span(), 6..6);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn span(&self) -> Range<usize> {
@@ -24,6 +35,17 @@ impl Error {
     }
 
     /// Get the kind of an error.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let error = toml::from_slice("a = 1 b = 2\n").unwrap_err();
+    /// assert_eq!(*error.kind(), toml::ErrorKind::ExpectedNewline);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn kind(&self) -> &ErrorKind {

@@ -13,8 +13,23 @@ pub struct Value<'a> {
 }
 
 macro_rules! as_integer {
-    ($(#[$meta:meta])* $name:ident, $ty:ty) => {
-        $(#[$meta])*
+    ($name:ident, $ty:ty, $desc:literal, $ok:literal $(, $bad:literal)?) => {
+        #[doc = concat!("Get the value of an integer as ", $desc, ", or `None` if it is out of range.")]
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        #[doc = concat!("let doc = toml::from_slice(\"a = ", $ok, $("\\nb = ", $bad,)? "\")?;")]
+        /// let root = doc.as_ref().as_table().context("missing root")?;
+        #[doc = concat!("assert_eq!(root.get(\"a\").and_then(|v| v.", stringify!($name), "()), Some(", $ok, "));")]
+        $(
+        #[doc = concat!("assert_eq!(root.get(\"b\").and_then(|v| v.", stringify!($name), "()), None); // ", $bad, " is out of range")]
+        )?
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
         #[must_use]
         pub fn $name(&self) -> Option<$ty> {
             <$ty>::try_from(self.as_i64()?).ok()
@@ -34,6 +49,19 @@ impl<'a> Value<'a> {
     }
 
     /// Get the opaque [`Id`] of the value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = 1")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").context("missing a")?;
+    /// assert_eq!(doc.value(a.id()).as_i64(), Some(1));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn id(&self) -> Id {
@@ -71,6 +99,22 @@ impl<'a> Value<'a> {
     }
 
     /// Get the value as a [`Table`], either a `[table]` or an inline table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[a]\nb = 1\nc = { d = 2 }\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// assert_eq!(a.get("b").and_then(|v| v.as_i64()), Some(1));
+    /// let c = a.get("c").and_then(|v| v.as_table()).context("missing c")?;
+    /// assert_eq!(c.get("d").and_then(|v| v.as_i64()), Some(2));
+    /// assert!(a.get("b").and_then(|v| v.as_table()).is_none());
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_table(&self) -> Option<Table<'a>> {
         match self.raw()? {
@@ -125,6 +169,20 @@ impl<'a> Value<'a> {
     }
 
     /// Get the [`StringKind`] of a string.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = 'x'\nb = \"x\"\nc = 1")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.string_kind()), Some(toml::StringKind::Literal));
+    /// assert_eq!(root.get("b").and_then(|v| v.string_kind()), Some(toml::StringKind::Basic));
+    /// assert_eq!(root.get("c").and_then(|v| v.string_kind()), None);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn string_kind(&self) -> Option<StringKind> {
         match self.raw()? {
@@ -134,6 +192,19 @@ impl<'a> Value<'a> {
     }
 
     /// Get the value as a boolean.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = true\nb = 'true'")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_bool()), Some(true));
+    /// assert_eq!(root.get("b").and_then(|v| v.as_bool()), None);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_bool(&self) -> Option<bool> {
         match self.raw()? {
@@ -143,6 +214,20 @@ impl<'a> Value<'a> {
     }
 
     /// Get the value of an integer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = 0x10\nb = -1_000\nc = 1.0")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_i64()), Some(16));
+    /// assert_eq!(root.get("b").and_then(|v| v.as_i64()), Some(-1000));
+    /// assert_eq!(root.get("c").and_then(|v| v.as_i64()), None);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_i64(&self) -> Option<i64> {
         match self.raw()? {
@@ -152,72 +237,48 @@ impl<'a> Value<'a> {
     }
 
     /// Get the value of a non-negative integer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = 42\nb = -1")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_u64()), Some(42));
+    /// assert_eq!(root.get("b").and_then(|v| v.as_u64()), None);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_u64(&self) -> Option<u64> {
         u64::try_from(self.as_i64()?).ok()
     }
 
-    as_integer! {
-        /// Get the value of an integer as an `i8`, or `None` if it is out of
-        /// range.
-        ///
-        /// # Examples
-        ///
-        /// ```
-        /// use anyhow::Context;
-        /// use nondestructive::toml;
-        ///
-        /// let doc = toml::from_slice("a = -128\nb = 128")?;
-        /// let root = doc.as_ref().as_table().context("missing root")?;
-        /// assert_eq!(root.get("a").and_then(|v| v.as_i8()), Some(-128));
-        /// assert_eq!(root.get("b").and_then(|v| v.as_i8()), None);
-        /// assert_eq!(root.get("b").and_then(|v| v.as_u8()), Some(128));
-        /// # Ok::<_, anyhow::Error>(())
-        /// ```
-        as_i8, i8
-    }
-
-    as_integer! {
-        /// Get the value of an integer as an `i16`, or `None` if it is out of
-        /// range.
-        as_i16, i16
-    }
-
-    as_integer! {
-        /// Get the value of an integer as an `i32`, or `None` if it is out of
-        /// range.
-        as_i32, i32
-    }
-
-    as_integer! {
-        /// Get the value of an integer as an `i128`.
-        as_i128, i128
-    }
-
-    as_integer! {
-        /// Get the value of an integer as a `u8`, or `None` if it is out of
-        /// range.
-        as_u8, u8
-    }
-
-    as_integer! {
-        /// Get the value of an integer as a `u16`, or `None` if it is out of
-        /// range.
-        as_u16, u16
-    }
-
-    as_integer! {
-        /// Get the value of an integer as a `u32`, or `None` if it is out of
-        /// range.
-        as_u32, u32
-    }
-
-    as_integer! {
-        /// Get the value of a non-negative integer as a `u128`.
-        as_u128, u128
-    }
+    as_integer!(as_i8, i8, "an `i8`", "-128", "128");
+    as_integer!(as_i16, i16, "an `i16`", "-32768", "32768");
+    as_integer!(as_i32, i32, "an `i32`", "-2147483648", "2147483648");
+    as_integer!(as_i128, i128, "an `i128`", "-9223372036854775808");
+    as_integer!(as_u8, u8, "a `u8`", "255", "256");
+    as_integer!(as_u16, u16, "a `u16`", "65535", "65536");
+    as_integer!(as_u32, u32, "a `u32`", "4294967295", "-1");
+    as_integer!(as_u128, u128, "a `u128`", "9223372036854775807", "-1");
 
     /// Get the value of a float.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = 6.25e-1\nb = nan\nc = 1")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_f64()), Some(0.625));
+    /// assert!(root.get("b").and_then(|v| v.as_f64()).is_some_and(f64::is_nan));
+    /// assert_eq!(root.get("c").and_then(|v| v.as_f64()), None);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn as_f64(&self) -> Option<f64> {
         match self.raw()? {

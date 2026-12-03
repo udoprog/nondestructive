@@ -42,6 +42,19 @@ impl<'a> Table<'a> {
     }
 
     /// Get the opaque [`Id`] of the table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[a]\nb = 1\nc = 2\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// assert_eq!(doc.value(a.id()).as_table().map(|t| t.len()), Some(2));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     #[inline]
     pub fn id(&self) -> Id {
@@ -49,26 +62,101 @@ impl<'a> Table<'a> {
     }
 
     /// Get the number of keys in the table.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[a]\nb = 1\nc = 2\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// assert_eq!(a.len(), 2);
+    /// assert_eq!(root.len(), 1);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries().len()
     }
 
     /// Test if the table is empty.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = {}\nb = { c = 1 }")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.get("a").and_then(|v| v.as_table()).map(|t| t.is_empty()), Some(true));
+    /// assert_eq!(root.get("b").and_then(|v| v.as_table()).map(|t| t.is_empty()), Some(false));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries().is_empty()
     }
 
     /// Get the value of the given key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[a]\nb = 1\nc = 2\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// assert_eq!(a.get("c").and_then(|v| v.as_i64()), Some(2));
+    /// assert!(a.get("d").is_none());
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn get(&self, key: &str) -> Option<Value<'a>> {
         let (_, id) = self.entries().iter().find(|(k, _)| **k == *key)?;
         Some(Value::new(self.data, *id))
     }
 
+    /// Test if the table contains the given key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[a]\nb = 1\nc = 2\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// assert!(a.contains_key("b"));
+    /// assert!(!a.contains_key("d"));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
     /// Iterate over the keys and values of the table, in the order they were
     /// defined.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[a]\nb = 1\nc = 2\n")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// let entries = a.iter().map(|(k, v)| (k, v.as_i64())).collect::<Vec<_>>();
+    /// assert_eq!(entries, [("b", Some(1)), ("c", Some(2))]);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn iter(&self) -> Iter<'a> {
         Iter {
