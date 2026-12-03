@@ -323,12 +323,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Test if the cursor follows a space or tab, so that a `#` there starts
-    /// a comment.
+    /// Test if the cursor follows whitespace, so that a `#` there starts a
+    /// comment.
     fn follows_ws(&self) -> bool {
         matches!(
             self.input.get(self.n.wrapping_sub(1)),
-            Some(&(raw::SPACE | b'\t'))
+            Some(&(raw::SPACE | b'\t' | raw::NEWLINE))
         )
     }
 
@@ -922,8 +922,7 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek1(), b']' | EOF) {
             let item_id = self.placeholder(item_prefix, Some(id));
             let value_prefix = self.ws();
-            let (value, next_prefix) =
-                self.value(&State::new(value_prefix).with_parent(item_id).with_inline())?;
+            let (value, next_prefix) = self.flow_sequence_entry(value_prefix, item_id)?;
 
             items.push(item_id);
 
@@ -996,7 +995,7 @@ impl<'a> Parser<'a> {
 
             let key_start = self.n;
 
-            let Some(mut key) = self.until_colon(key_start)? else {
+            let Some((mut key, separator)) = self.flow_key()? else {
                 return Err(Error::new(start..self.n, ErrorKind::BadMappingSeparator));
             };
 
@@ -1005,10 +1004,13 @@ impl<'a> Parser<'a> {
             }
 
             let item_id = self.placeholder(item_prefix, Some(id));
-            self.bump(1);
-            let value_prefix = self.ws();
-            let (value, next_prefix) =
-                self.value(&State::new(value_prefix).with_parent(item_id).with_inline())?;
+
+            let (value, next_prefix) = if separator {
+                self.flow_value(item_id)?
+            } else {
+                let separator = self.data.insert_str(" ");
+                (self.placeholder(separator, Some(item_id)), None)
+            };
 
             items.push(item_id);
 
@@ -1028,6 +1030,7 @@ impl<'a> Parser<'a> {
                     key,
                     value,
                     separator_prefix,
+                    key_only: !separator,
                 },
             );
 
@@ -1177,6 +1180,7 @@ impl<'a> Parser<'a> {
                     key,
                     value,
                     separator_prefix: empty,
+                    key_only: false,
                 },
             );
             items.push(item_id);
@@ -1316,27 +1320,311 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// Process a flow mapping key up until its `:` separator.
+    /// Parse an entry of a flow sequence, which is either a value or an
+    /// implicit single pair mapping such as `[a: b]`.
+    fn flow_sequence_entry(
+        &mut self,
+        prefix: StringId,
+        item: Id,
+    ) -> Result<(Id, Option<StringId>)> {
+        let start = self.n;
+
+        if self.line_properties().is_some() {
+            self.skip_ws();
+        }
+
+        let key_start = self.n;
+
+        // An implicit key in a flow sequence is restricted to a single line.
+        let key = match self.flow_key()? {
+            Some((key, true)) if !self.string(start).contains(&raw::NEWLINE) => key,
+            _ => {
+                self.n = start;
+                return self.value(&State::new(prefix).with_parent(item).with_inline());
+            }
+        };
+
+        let key = if start == key_start {
+            key
+        } else {
+            self.key_with_properties(start, &key)
+        };
+
+        let empty = self.data.insert_str("");
+        let mapping = self.placeholder(prefix, Some(item));
+        let pair = self.placeholder(empty, Some(mapping));
+        let (value, ws) = self.flow_value(pair)?;
+
+        self.data.replace(
+            pair,
+            raw::MappingItem {
+                key,
+                value,
+                separator_prefix: empty,
+                key_only: false,
+            },
+        );
+
+        self.data.replace(
+            mapping,
+            raw::Mapping {
+                indent: 0,
+                kind: raw::MappingKind::Pair,
+                items: alloc::vec![pair],
+            },
+        );
+
+        Ok((mapping, ws))
+    }
+
+    /// Parse the value of a flow mapping entry, starting at its `:`.
+    fn flow_value(&mut self, item: Id) -> Result<(Id, Option<StringId>)> {
+        self.bump(1);
+        let prefix = self.ws();
+
+        if self.is_eof() || matches!(self.peek1(), b',' | b']' | b'}') {
+            return Ok(self.empty_value(prefix, item));
+        }
+
+        self.value(&State::new(prefix).with_parent(item).with_inline())
+    }
+
+    /// Process an implicit key of a flow entry.
     ///
-    /// Returns `None` if the key ends at `,`, `}` or end of input instead.
-    fn until_colon(&mut self, start: usize) -> Result<Option<raw::String>> {
-        let string = match self.peek1() {
-            b'"' => self.double_quoted()?,
-            b'\'' => self.single_quoted()?,
+    /// Returns the key and `true` with the cursor at its `:` separator, which
+    /// may follow on a later line. A scalar not followed by `:` is returned
+    /// with `false` and the cursor at its end, since it is a key with an empty
+    /// value in a flow mapping. Returns `None` with the cursor restored if the
+    /// entry is neither.
+    fn flow_key(&mut self) -> Result<Option<(raw::String, bool)>> {
+        let start = self.n;
+
+        match self.peek() {
+            [b':', ws_or_flow!()] => {
+                let key = self.data.insert_str("");
+                Ok(Some((
+                    raw::String::new(raw::RawStringKind::Bare, key, key),
+                    true,
+                )))
+            }
+            [b'"' | b'\'', _] => {
+                let string = if self.peek1() == b'"' {
+                    self.double_quoted()?
+                } else {
+                    self.single_quoted()?
+                };
+
+                let end = self.n;
+                self.skip_ws();
+
+                if self.peek1() != b':' {
+                    self.n = end;
+                    return Ok(Some((string, false)));
+                }
+
+                if self.n == end {
+                    return Ok(Some((string, true)));
+                }
+
+                let original = self.data.insert_str(self.string(start));
+                let key = raw::String::new(raw::RawStringKind::Original, string.id, original);
+                Ok(Some((key, true)))
+            }
+            [b'[' | b'{', _] => {
+                if !self.skip_flow_collection() {
+                    self.n = start;
+                    return Ok(None);
+                }
+
+                let end = self.n;
+                self.skip_ws();
+
+                if self.peek1() != b':' {
+                    self.n = start;
+                    return Ok(None);
+                }
+
+                Ok(Some((self.collection_key(start, end), true)))
+            }
             _ => {
                 loop {
                     match self.peek() {
-                        [b',' | b'}' | EOF, _] => return Ok(None),
-                        [b':', ws_or_flow!()] => break,
+                        [b',' | b']' | b'}', _] | [b':', ws_or_flow!()] => break,
+                        [b'#', _] if self.follows_ws() => break,
+                        _ if self.is_eof() => break,
                         _ => self.bump(1),
                     }
                 }
 
-                return Ok(Some(self.plain_key(start)));
-            }
-        };
+                let end = start.wrapping_add(trim_end(self.string(start)).len());
 
-        Ok(self.quoted_key(start, &string))
+                if self.peek1() == b':' {
+                    return Ok(Some((self.plain_scalar(start, end), true)));
+                }
+
+                if end == start {
+                    self.n = start;
+                    return Ok(None);
+                }
+
+                self.n = end;
+                Ok(Some((self.plain_scalar(start, end), false)))
+            }
+        }
+    }
+
+    /// Build a key from a collection written from `start` to `end`, followed
+    /// by whitespace up to the cursor. Collections are not supported as keys,
+    /// so the key is the text of the collection.
+    fn collection_key(&mut self, start: usize, end: usize) -> raw::String {
+        let key = self
+            .data
+            .insert_str(self.input.get(start..end).unwrap_or_default());
+        let original = self.data.insert_str(self.string(start));
+        raw::String::new(raw::RawStringKind::Original, key, original)
+    }
+
+    /// Process a flow collection used as an implicit block key, such as
+    /// `[a, b]: c`, leaving the cursor at its `:`.
+    ///
+    /// Returns `None` with the cursor restored if it is not a key.
+    fn block_collection_key(&mut self, start: usize) -> Option<raw::String> {
+        if self.skip_flow_collection() {
+            let end = self.n;
+
+            while matches!(self.peek1(), raw::SPACE | b'\t') {
+                self.bump(1);
+            }
+
+            if matches!(self.peek(), [b':', ws!(EOF)])
+                && !self.string(start).contains(&raw::NEWLINE)
+            {
+                return Some(self.collection_key(start, end));
+            }
+        }
+
+        self.n = start;
+        None
+    }
+
+    /// Skip over a flow collection starting at its opening bracket, along
+    /// with any collections and quoted scalars nested in it. Returns `false`
+    /// if it is not terminated.
+    fn skip_flow_collection(&mut self) -> bool {
+        let mut depth = 0usize;
+
+        while !self.is_eof() {
+            match self.peek1() {
+                b'[' | b'{' => {
+                    depth = depth.wrapping_add(1);
+                }
+                b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+
+                    if depth == 0 {
+                        self.bump(1);
+                        return true;
+                    }
+                }
+                b'"' => {
+                    if !self.skip_quoted(b'"', b'\\') {
+                        return false;
+                    }
+
+                    continue;
+                }
+                b'\'' => {
+                    if !self.skip_quoted(b'\'', b'\'') {
+                        return false;
+                    }
+
+                    continue;
+                }
+                b'#' if self.follows_ws() => {
+                    self.find(raw::NEWLINE);
+                    continue;
+                }
+                _ => {}
+            }
+
+            self.bump(1);
+        }
+
+        false
+    }
+
+    /// Skip a quoted scalar starting at its `quote`, where `escape` escapes
+    /// the next byte. Returns `false` if it is not terminated.
+    fn skip_quoted(&mut self, quote: u8, escape: u8) -> bool {
+        self.bump(1);
+
+        while !self.is_eof() {
+            match self.peek() {
+                [a, b] if a == escape && b == quote && escape == quote => self.bump(2),
+                [a, _] if a == escape && escape != quote => self.bump(2),
+                [a, _] if a == quote => {
+                    self.bump(1);
+                    return true;
+                }
+                _ => self.bump(1),
+            }
+        }
+
+        false
+    }
+
+    /// Build a plain scalar from `start` to `end`, which may span several
+    /// lines, keeping the text up to the cursor as its original form.
+    fn plain_scalar(&mut self, start: usize, end: usize) -> raw::String {
+        let text = self.input.get(start..end).unwrap_or_default();
+
+        if memchr::memchr(raw::NEWLINE, text).is_none() {
+            let saved = self.n;
+            self.n = end;
+            let key = self.plain_key(start);
+            self.n = saved;
+
+            if saved == end {
+                return key;
+            }
+
+            let original = self.data.insert_str(self.string(start));
+            return raw::String::new(raw::RawStringKind::Original, key.id, original);
+        }
+
+        let folded = self.fold_plain(text);
+        let original = self.data.insert_str(self.string(start));
+        raw::String::new(raw::RawStringKind::Original, folded, original)
+    }
+
+    /// Fold the lines of a multi-line plain scalar: a single line break
+    /// becomes a space and each empty line a newline.
+    fn fold_plain(&mut self, text: &[u8]) -> StringId {
+        let mut empty = 0usize;
+
+        for (n, line) in text.split(|&b| b == raw::NEWLINE).enumerate() {
+            let line = trim(line);
+
+            if line.is_empty() {
+                empty = empty.wrapping_add(1);
+                continue;
+            }
+
+            if n > 0 {
+                if empty == 0 {
+                    self.scratch.push(raw::SPACE);
+                } else {
+                    self.scratch.extend(iter::repeat_n(raw::NEWLINE, empty));
+                }
+            }
+
+            empty = 0;
+            self.scratch.extend_from_slice(line);
+        }
+
+        let folded = self.data.insert_str(&self.scratch);
+        self.scratch.clear();
+        folded
     }
 
     /// Test if a flow scalar ends at the current position, optionally after
@@ -1599,8 +1887,21 @@ impl<'a> Parser<'a> {
 
                 (alias, None)
             }
-            [b'[', _] => return Ok((self.inline_sequence(s)?, None)),
-            [b'{', _] => return Ok((self.inline_mapping(s)?, None)),
+            [b'[' | b'{', _] => {
+                let start = self.n;
+
+                if !s.inline {
+                    if let Some(key) = self.block_collection_key(start) {
+                        return self.block_mapping(s, start, &key, props);
+                    }
+                }
+
+                if self.peek1() == b'[' {
+                    return Ok((self.inline_sequence(s)?, None));
+                }
+
+                return Ok((self.inline_mapping(s)?, None));
+            }
             [b'>' | b'|', _] => self.block(s.parent_indent),
             _ => {
                 'default: {
@@ -1665,19 +1966,7 @@ impl<'a> Parser<'a> {
                     let string = self.string(start);
 
                     if memchr::memchr(raw::NEWLINE, string).is_some() {
-                        // Multi-line plain scalar: fold lines with spaces
-                        for line in string.split(|&b| b == raw::NEWLINE) {
-                            let trimmed = trim(line);
-                            if trimmed.is_empty() {
-                                continue;
-                            }
-                            if !self.scratch.is_empty() {
-                                self.scratch.push(raw::SPACE);
-                            }
-                            self.scratch.extend_from_slice(trimmed);
-                        }
-                        let folded = self.data.insert_str(&self.scratch);
-                        self.scratch.clear();
+                        let folded = self.fold_plain(string);
                         let original = self.data.insert_str(string);
                         break 'default (
                             Raw::String(raw::String::new(
@@ -1769,13 +2058,14 @@ impl<'a> Parser<'a> {
 
         let start = self.n;
 
-        let key = match self.peek1() {
-            b':' | EOF => return Ok(None),
-            b'"' => {
+        let key = match self.peek() {
+            [b':', ws!(EOF)] | [EOF, _] => return Ok(None),
+            [b'[' | b'{', _] => self.block_collection_key(start),
+            [b'"', _] => {
                 let string = self.double_quoted()?;
                 self.quoted_key(start, &string)
             }
-            b'\'' => {
+            [b'\'', _] => {
                 let string = self.single_quoted()?;
                 self.quoted_key(start, &string)
             }

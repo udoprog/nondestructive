@@ -1326,6 +1326,13 @@ pub(crate) enum MappingKind {
         /// The inner suffix, before the trailing `}`.
         suffix: StringId,
     },
+    /// A single implicit pair inside of a flow sequence, written without
+    /// braces while it has exactly one item.
+    ///
+    /// ```yaml
+    /// [one: 1]
+    /// ```
+    Pair,
 }
 
 /// A YAML mapping.
@@ -1346,6 +1353,21 @@ pub(crate) struct Mapping {
 }
 
 impl Mapping {
+    /// Test if this is a flow mapping, whose items are separated by `,`.
+    pub(crate) fn is_flow(&self) -> bool {
+        matches!(self.kind, MappingKind::Inline { .. } | MappingKind::Pair)
+    }
+
+    /// Test if the mapping is written inside `{` and `}`. A pair which no
+    /// longer has exactly one item gets them so that it stays one mapping.
+    fn has_braces(&self) -> bool {
+        match self.kind {
+            MappingKind::Mapping => false,
+            MappingKind::Inline { .. } => true,
+            MappingKind::Pair => self.items.len() != 1,
+        }
+    }
+
     /// Display the mapping.
     pub(crate) fn display(
         &self,
@@ -1353,13 +1375,16 @@ impl Mapping {
         f: &mut fmt::Formatter,
         prefix: Option<Id>,
     ) -> fmt::Result {
-        if matches!(self.kind, MappingKind::Inline { .. }) || !self.items.is_empty() {
+        let flow = self.is_flow();
+        let braces = self.has_braces();
+
+        if flow || !self.items.is_empty() {
             if let Some(id) = prefix {
                 write!(f, "{}", data.prefix(id))?;
             }
         }
 
-        if let MappingKind::Inline { .. } = &self.kind {
+        if braces {
             write!(f, "{{")?;
         }
 
@@ -1370,10 +1395,8 @@ impl Mapping {
             write!(f, "{}", data.prefix(*id))?;
             item.display(data, f)?;
 
-            if it.peek().is_some() {
-                if let MappingKind::Inline { .. } = &self.kind {
-                    write!(f, ",")?;
-                }
+            if flow && it.peek().is_some() {
+                write!(f, ",")?;
             }
         }
 
@@ -1383,7 +1406,11 @@ impl Mapping {
             }
 
             let suffix = data.str(*suffix);
-            write!(f, "{suffix}}}")?;
+            write!(f, "{suffix}")?;
+        }
+
+        if braces {
+            write!(f, "}}")?;
         }
 
         Ok(())
@@ -1393,11 +1420,14 @@ impl Mapping {
     where
         O: ?Sized + io::Write,
     {
-        if matches!(self.kind, MappingKind::Inline { .. }) || !self.items.is_empty() {
+        let flow = self.is_flow();
+        let braces = self.has_braces();
+
+        if flow || !self.items.is_empty() {
             write_prefix(data, o, prefix)?;
         }
 
-        if let MappingKind::Inline { .. } = &self.kind {
+        if braces {
             write!(o, "{{")?;
         }
 
@@ -1407,10 +1437,8 @@ impl Mapping {
             o.write_all(data.prefix(*id))?;
             data.mapping_item(*id).write_to(data, o)?;
 
-            if it.peek().is_some() {
-                if let MappingKind::Inline { .. } = &self.kind {
-                    write!(o, ",")?;
-                }
+            if flow && it.peek().is_some() {
+                write!(o, ",")?;
             }
         }
 
@@ -1420,6 +1448,9 @@ impl Mapping {
             }
 
             o.write_all(data.str(*suffix))?;
+        }
+
+        if braces {
             write!(o, "}}")?;
         }
 
@@ -1440,12 +1471,26 @@ pub(crate) struct MappingItem {
     pub(crate) value: Id,
     /// Whitespace and comments between the value and a following flow `,`.
     pub(crate) separator_prefix: StringId,
+    /// A flow entry written as only a key, such as `{a, b: 1}`. The `:` is
+    /// left out for as long as the value is empty.
+    #[cfg_attr(feature = "serde-edits", serde(default))]
+    #[cfg_attr(feature = "musli02", musli(default))]
+    pub(crate) key_only: bool,
 }
 
 impl MappingItem {
+    /// Test if the `:` separator is written.
+    fn has_separator(&self, data: &Data) -> bool {
+        !self.key_only || !matches!(data.raw(self.value), Raw::Null(Null::Empty))
+    }
+
     fn display(&self, data: &Data, f: &mut fmt::Formatter) -> fmt::Result {
         self.key.display(data, f)?;
-        write!(f, ":")?;
+
+        if self.has_separator(data) {
+            write!(f, ":")?;
+        }
+
         data.raw(self.value).display(data, f, Some(self.value))?;
         write!(f, "{}", data.str(self.separator_prefix))?;
         Ok(())
@@ -1456,7 +1501,11 @@ impl MappingItem {
         O: ?Sized + io::Write,
     {
         self.key.write_to(data, o)?;
-        write!(o, ":")?;
+
+        if self.has_separator(data) {
+            write!(o, ":")?;
+        }
+
         data.raw(self.value).write_to(data, o, Some(self.value))?;
         o.write_all(data.str(self.separator_prefix))?;
         Ok(())

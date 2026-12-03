@@ -321,7 +321,7 @@ impl Data {
 
             match raw {
                 raw::Raw::Mapping(raw::Mapping {
-                    kind: raw::MappingKind::Inline { .. },
+                    kind: raw::MappingKind::Inline { .. } | raw::MappingKind::Pair,
                     ..
                 })
                 | raw::Raw::Sequence(raw::Sequence {

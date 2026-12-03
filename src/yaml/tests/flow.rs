@@ -65,11 +65,11 @@ fn missing_separator_is_an_error() {
 }
 
 #[test]
-fn key_without_colon_is_an_error() {
-    let err = yaml::from_slice("{a, b: 1}").unwrap_err();
+fn empty_entry_is_an_error() {
+    let err = yaml::from_slice("{,}").unwrap_err();
     assert_eq!(*err.kind(), yaml::ErrorKind::BadMappingSeparator);
 
-    let err = yaml::from_slice("{a: 1, b}").unwrap_err();
+    let err = yaml::from_slice("{a: 1, ,}").unwrap_err();
     assert_eq!(*err.kind(), yaml::ErrorKind::BadMappingSeparator);
 }
 
@@ -214,5 +214,80 @@ fn flow_insert_and_push_separators() -> Result<()> {
         .context("missing root sequence")?
         .push_u32(2);
     assert_eq!(doc.to_string(), "- 1\n- 2\n");
+    Ok(())
+}
+
+#[test]
+fn implicit_pair_in_sequence() -> Result<()> {
+    let mut doc = yaml::from_slice("[a: 1, b, : 2]")?;
+    let root = doc
+        .as_ref()
+        .as_sequence()
+        .context("missing root sequence")?;
+    assert_eq!(root.len(), 3);
+    let pair = root
+        .get(0)
+        .and_then(|v| v.as_mapping())
+        .context("missing pair")?;
+    assert_eq!(pair.get("a").and_then(|v| v.as_u32()), Some(1));
+    assert_eq!(root.get(1).and_then(|v| v.as_str()), Some("b"));
+    let empty = root
+        .get(2)
+        .and_then(|v| v.as_mapping())
+        .context("missing empty key pair")?;
+    assert_eq!(empty.get("").and_then(|v| v.as_u32()), Some(2));
+    assert_eq!(doc.to_string(), "[a: 1, b, : 2]");
+
+    // A pair which gains a second item is written with braces.
+    doc.as_mut()
+        .into_sequence_mut()
+        .context("missing root sequence")?
+        .get_mut(0)
+        .and_then(yaml::ValueMut::into_mapping_mut)
+        .context("missing pair")?
+        .insert_u32("c", 3);
+    assert_eq!(doc.to_string(), "[{a: 1, c: 3}, b, : 2]");
+    Ok(())
+}
+
+#[test]
+fn key_only_entries() -> Result<()> {
+    let mut doc = yaml::from_slice("{ a, b: 1, multi\n  line,\n}")?;
+    let root = doc.as_ref().as_mapping().context("missing root mapping")?;
+    assert_eq!(root.len(), 3);
+    assert!(root.get("a").is_some_and(|v| v.as_any().is_null()));
+    assert!(root.get("multi line").is_some_and(|v| v.as_any().is_null()));
+    assert_eq!(doc.to_string(), "{ a, b: 1, multi\n  line,\n}");
+
+    doc.as_mut()
+        .into_mapping_mut()
+        .context("missing root mapping")?
+        .get_mut("a")
+        .context("missing a")?
+        .set_u32(2);
+    assert_eq!(doc.to_string(), "{ a: 2, b: 1, multi\n  line,\n}");
+    Ok(())
+}
+
+#[test]
+fn multi_line_flow_entries() -> Result<()> {
+    let doc = yaml::from_slice("{\"a\"\n: 1, empty:\n}")?;
+    let root = doc.as_ref().as_mapping().context("missing root mapping")?;
+    assert_eq!(root.get("a").and_then(|v| v.as_u32()), Some(1));
+    assert!(root.get("empty").is_some_and(|v| v.as_any().is_null()));
+    assert_eq!(doc.to_string(), "{\"a\"\n: 1, empty:\n}");
+
+    // Implicit keys in a flow sequence must be on a single line.
+    assert!(yaml::from_slice("[ \"key\"\n  :value ]").is_err());
+    Ok(())
+}
+
+#[test]
+fn collection_keys() -> Result<()> {
+    let doc = yaml::from_slice("[a, b]: c\n{d: e}: f\n")?;
+    let root = doc.as_ref().as_mapping().context("missing root mapping")?;
+    assert_eq!(root.get("[a, b]").and_then(|v| v.as_str()), Some("c"));
+    assert_eq!(root.get("{d: e}").and_then(|v| v.as_str()), Some("f"));
+    assert_eq!(doc.to_string(), "[a, b]: c\n{d: e}: f\n");
     Ok(())
 }

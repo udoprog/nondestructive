@@ -267,7 +267,15 @@ impl<'a> MappingMut<'a> {
 
         let mapping = self.data.mapping(self.id);
 
-        let item_prefix = if let raw::MappingKind::Inline { suffix, .. } = mapping.kind {
+        let flow_suffix = match mapping.kind {
+            raw::MappingKind::Inline { suffix, .. } => Some(suffix),
+            raw::MappingKind::Pair => Some(self.data.insert_str("")),
+            raw::MappingKind::Mapping => None,
+        };
+
+        let mapping = self.data.mapping(self.id);
+
+        let item_prefix = if let Some(suffix) = flow_suffix {
             let (first, last) = (
                 mapping.items.first().copied(),
                 mapping.items.last().copied(),
@@ -312,6 +320,7 @@ impl<'a> MappingMut<'a> {
                 key,
                 value,
                 separator_prefix,
+                key_only: false,
             }),
         );
 
@@ -392,34 +401,12 @@ impl<'a> MappingMut<'a> {
 
                 (item_prefix, self.data.insert_str(""))
             }
+            raw::MappingKind::Pair => {
+                let suffix = self.data.insert_str("");
+                self.flow_insert_prefixes(at, before, after, false, suffix)
+            }
             raw::MappingKind::Inline { trailing, suffix } => {
-                // An item followed by a `,` whose separator the new item copies.
-                let followed = match before {
-                    Some(before) => Some(before),
-                    None if after.is_some() || trailing => Some(at),
-                    None => None,
-                };
-
-                let item_prefix = if before.is_some() {
-                    self.data.split_item_prefix(at).unwrap_or(at_prefix)
-                } else {
-                    let prefix = self
-                        .data
-                        .flow_item_prefix(Some(at), after.or(Some(at)), suffix);
-                    self.data.set_prefix(at, prefix);
-                    at_prefix
-                };
-
-                let separator_prefix = followed
-                    .map(|id| self.data.mapping_item(id).separator_prefix)
-                    .filter(|&id| self.data.str(id).iter().all(|&b| matches!(b, b' ' | b'\t')));
-
-                let separator_prefix = match separator_prefix {
-                    Some(separator_prefix) => separator_prefix,
-                    None => self.data.insert_str(""),
-                };
-
-                (item_prefix, separator_prefix)
+                self.flow_insert_prefixes(at, before, after, trailing, suffix)
             }
         };
 
@@ -454,11 +441,53 @@ impl<'a> MappingMut<'a> {
                 key,
                 value,
                 separator_prefix,
+                key_only: false,
             }),
         );
 
         self.data.mapping_mut(self.id).items.insert(index, item_id);
         value
+    }
+
+    /// The item and separator prefixes of an item inserted before `at` in a
+    /// flow mapping.
+    fn flow_insert_prefixes(
+        &mut self,
+        at: Id,
+        before: Option<Id>,
+        after: Option<Id>,
+        trailing: bool,
+        suffix: StringId,
+    ) -> (StringId, StringId) {
+        let at_prefix = self.data.layout(at).prefix;
+
+        // An item followed by a `,` whose separator the new item copies.
+        let followed = match before {
+            Some(before) => Some(before),
+            None if after.is_some() || trailing => Some(at),
+            None => None,
+        };
+
+        let item_prefix = if before.is_some() {
+            self.data.split_item_prefix(at).unwrap_or(at_prefix)
+        } else {
+            let prefix = self
+                .data
+                .flow_item_prefix(Some(at), after.or(Some(at)), suffix);
+            self.data.set_prefix(at, prefix);
+            at_prefix
+        };
+
+        let separator_prefix = followed
+            .map(|id| self.data.mapping_item(id).separator_prefix)
+            .filter(|&id| self.data.str(id).iter().all(|&b| matches!(b, b' ' | b'\t')));
+
+        let separator_prefix = match separator_prefix {
+            Some(separator_prefix) => separator_prefix,
+            None => self.data.insert_str(""),
+        };
+
+        (item_prefix, separator_prefix)
     }
 
     /// Coerce a mutable mapping as an immutable [Mapping].

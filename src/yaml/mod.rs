@@ -20,24 +20,25 @@
 //!   the bytes exactly, but [`Display`][std::fmt::Display] replaces invalid
 //!   UTF-8 with `U+FFFD`, so `to_string()` is lossy for such documents (and
 //!   fails the `nondestructive_write_to_eq` assertion).
-//! * Anchors (`&a`), aliases (`*a`) and tags (`!!str`, `!foo`) are not
-//!   supported. They are read as part of the plain scalar they precede, so
-//!   `a: &x 1` has the string value `"&x 1"` and `b: *x` the string `"*x"`.
+//! * Anchors (`&a`) and tags (`!!str`, `!foo`) are read as node properties
+//!   but not interpreted: tags are not resolved and `%TAG` handles are not
+//!   expanded. Aliases (`*a`) are kept as aliases, see
+//!   [`Value::resolve_alias`]. Properties on a key and aliases used as keys
+//!   are kept in the key's text only.
 //! * [`from_slice`] reads a single document, so a second document is an
 //!   error. Use [`stream_from_slice`] for input with several. Directives such
 //!   as `%YAML 1.2` are kept verbatim but not interpreted.
 //! * Explicit `?` keys are not supported. They are an error in block
 //!   mappings, while in a flow mapping `{? a: 1}` has the key `"? a"`.
 //! * Duplicate keys in a mapping are not rejected.
-//! * Plain keys in [Mappings][Mapping] can be anything on a single line, the
-//!   only requirement is that they are succeeded by a colon (`:`) followed by
-//!   whitespace. Quoted keys may be followed directly by a colon in block
-//!   mappings too, so `"a":1` is accepted.
+//! * Plain keys in block [Mappings][Mapping] can be anything on a single
+//!   line, the only requirement is that they are succeeded by a colon (`:`)
+//!   followed by whitespace. Quoted keys may be followed directly by a colon
+//!   in block mappings too, so `"a":1` is accepted.
+//! * Keys are always strings. A flow collection used as a key, such as
+//!   `[a, b]: c`, is read as the text of the collection.
 //! * [Sequences][Sequence] can also be anything, everything after the `-` is
 //!   used as a value.
-//! * Every key in a flow mapping must be followed by a colon, so `{a, b: 1}` is
-//!   rejected, and flow sequences cannot contain single-pair mappings like
-//!   `[a: 1]`.
 //! * Plain scalars resolve as in the YAML 1.2 core schema (`null`, `Null`,
 //!   `NULL` and `~`; `true`/`True`/`TRUE` and the same for `false`; decimal,
 //!   `0x` and `0o` integers, floats, `.inf` and `.nan`), except that, like

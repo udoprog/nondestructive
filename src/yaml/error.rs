@@ -103,11 +103,11 @@ pub enum ErrorKind {
     /// ```
     /// use nondestructive::yaml;
     ///
-    /// const INPUT: &str = r"{name: Aristotle, age # this is a comment";
+    /// const INPUT: &str = "{name: Aristotle, # this is a comment\n, age: 42}";
     ///
     /// let error = yaml::from_slice(INPUT).unwrap_err();
     /// assert_eq!(*error.kind(), yaml::ErrorKind::BadMappingSeparator);
-    /// assert_eq!(&INPUT[error.span()], " age # this is a comment");
+    /// assert_eq!(&INPUT[error.span()], " # this is a comment\n");
     /// ```
     ///
     /// Missing terminator in a non-inline mapping:
