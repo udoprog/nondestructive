@@ -29,7 +29,10 @@
 //! ```
 
 mod iter;
-pub use self::iter::Iter;
+pub use self::iter::{Entries, Iter};
+
+mod key;
+pub use self::key::Key;
 
 mod mapping;
 pub use self::mapping::Mapping;

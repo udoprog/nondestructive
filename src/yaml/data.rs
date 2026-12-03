@@ -473,6 +473,10 @@ impl Data {
             raw::Raw::MappingItem(raw) => {
                 let item = self.slab.remove(raw.value.get());
                 self.drop_kind(item.raw);
+
+                if let Some(key) = raw.key_node {
+                    self.drop(key);
+                }
             }
             raw::Raw::Sequence(raw) => {
                 for item in raw.items {
@@ -504,6 +508,13 @@ impl Data {
     pub(crate) fn set_prefix(&mut self, id: Id, prefix: StringId) {
         if let Some(value) = self.slab.get_mut(id.get()) {
             value.layout.prefix = prefix;
+        }
+    }
+
+    /// Set the parent of a value.
+    pub(crate) fn set_parent(&mut self, id: Id, parent: Id) {
+        if let Some(value) = self.slab.get_mut(id.get()) {
+            value.layout.parent = Some(parent);
         }
     }
 

@@ -105,6 +105,30 @@ struct LineProperties {
     prefix: StringId,
 }
 
+/// A parsed key of a block mapping entry.
+struct Key {
+    /// The key as text, written verbatim.
+    string: raw::String,
+    /// The key as a node, see [`raw::MappingItem::key_node`].
+    node: Option<Id>,
+    /// Whitespace after an explicit key with no `:` value, which is left at
+    /// the start of the next line. `None` when the cursor is at the `:`.
+    no_value: Option<StringId>,
+    /// The key was written with a `?` indicator.
+    explicit: bool,
+}
+
+impl Key {
+    fn text(string: raw::String) -> Self {
+        Self {
+            string,
+            node: None,
+            no_value: None,
+            explicit: false,
+        }
+    }
+}
+
 /// How a parsed document ended.
 struct DocumentEnd {
     /// The document has an explicit start or any content.
@@ -439,6 +463,55 @@ impl<'a> Parser<'a> {
         raw::String::new(raw::RawStringKind::Original, key.id, original)
     }
 
+    /// Build an implicit block key from `string`, which starts at `start`,
+    /// with the properties starting at `props` on its line.
+    ///
+    /// A key with properties, or one which is an alias, also gets a node.
+    fn implicit_key(&mut self, props: Option<usize>, start: usize, string: &raw::String) -> Key {
+        let alias = self.input.get(start) == Some(&b'*');
+
+        if props.is_none() && !alias {
+            return Key::text(string.clone());
+        }
+
+        let props = props.unwrap_or(start);
+        let prefix = self
+            .data
+            .insert_str(self.input.get(props..start).unwrap_or_default());
+
+        let raw = if alias {
+            let name = self
+                .data
+                .str(string.id)
+                .get(1..)
+                .unwrap_or_default()
+                .to_vec();
+            let name = self.data.insert_str(trim_end(&name));
+            Raw::Alias(raw::Alias { name })
+        } else {
+            Raw::String(raw::String::new(
+                raw::RawStringKind::Bare,
+                string.id,
+                string.id,
+            ))
+        };
+
+        let node = self.data.insert(raw, prefix, None);
+
+        let string = if props == start {
+            string.clone()
+        } else {
+            self.key_with_properties(props, string)
+        };
+
+        Key {
+            string,
+            node: Some(node),
+            no_value: None,
+            explicit: false,
+        }
+    }
+
     /// Construct the block mapping starting with `key`, which starts at
     /// `start` unless it has properties on its line.
     fn block_mapping(
@@ -448,17 +521,89 @@ impl<'a> Parser<'a> {
         key: &raw::String,
         props: Option<&LineProperties>,
     ) -> Result<(Id, Option<StringId>)> {
-        match props {
-            Some(props) => {
-                let key = self.key_with_properties(props.start, key);
-                let s = State {
-                    prefix: props.prefix,
-                    ..*s
-                };
-                self.mapping_or_nul(&s, props.start, key)
-            }
-            None => self.mapping_or_nul(s, start, key.clone()),
+        if let Some(props) = props {
+            let key = self.implicit_key(Some(props.start), start, key);
+            let s = State {
+                prefix: props.prefix,
+                ..*s
+            };
+            return self.mapping_or_nul(&s, props.start, Some(key));
         }
+
+        let key = self.implicit_key(None, start, key);
+        self.mapping_or_nul(s, start, Some(key))
+    }
+
+    /// Parse an explicit block key at its `?` indicator, for a mapping at
+    /// `indent`.
+    ///
+    /// The cursor is left at the `:` of its value, or at the start of the
+    /// next line if it has none.
+    fn explicit_key(&mut self, indent: usize) -> Result<Key> {
+        let start = self.n;
+        self.bump(1);
+        let prefix = self.ws();
+
+        if self.tab_before_collection(prefix) {
+            return Err(Error::new(start..self.n, ErrorKind::BadMappingSeparator));
+        }
+
+        let (node, ws) = if self.is_empty_value(prefix, indent, false) {
+            let separator = self.data.insert_str("");
+            let node = self
+                .data
+                .insert(Raw::Null(raw::Null::Empty), separator, None);
+            (node, Some(prefix))
+        } else {
+            self.value(&State::new(prefix).with_tabular().with_parent_indent(indent))?
+        };
+
+        let ws = ws.unwrap_or_else(|| self.ws());
+        let end = self.n.saturating_sub(self.data.str(ws).len());
+
+        let content = start
+            .saturating_add(1)
+            .saturating_add(self.data.prefix(node).len());
+
+        let id = match self.data.raw(node) {
+            Raw::String(string) => string.id,
+            Raw::Null(raw::Null::Empty) => self.data.insert_str(""),
+            _ => {
+                let text = self.input.get(content..end).unwrap_or_default();
+                self.data.insert_str(trim(text))
+            }
+        };
+
+        let has_value =
+            !self.is_eof() && self.indent() == indent && matches!(self.peek(), [b':', ws!(EOF)]);
+
+        let (end, key_only) = if has_value {
+            (self.n, None)
+        } else {
+            (end, Some(ws))
+        };
+
+        let original = self
+            .data
+            .insert_str(self.input.get(start..end).unwrap_or_default());
+
+        Ok(Key {
+            string: raw::String::new(raw::RawStringKind::Original, id, original),
+            node: Some(node),
+            no_value: key_only,
+            explicit: true,
+        })
+    }
+
+    /// Test if a block collection follows on the line of the separation
+    /// whitespace `ws` after a `?` or `:` indicator, while `ws` holds a tab,
+    /// which may not indent a block collection.
+    fn tab_before_collection(&self, ws: StringId) -> bool {
+        let ws = self.data.str(ws);
+
+        memchr::memchr(b'\t', ws).is_some()
+            && memchr::memchr(raw::NEWLINE, ws).is_none()
+            && (matches!(self.peek(), [b'-', ws!(EOF)]) || self.line_has_key())
     }
 
     /// Consume the node properties of a value whose prefix `s.prefix` has
@@ -1031,6 +1176,7 @@ impl<'a> Parser<'a> {
                     value,
                     separator_prefix,
                     key_only: !separator,
+                    key_node: None,
                 },
             );
 
@@ -1129,15 +1275,13 @@ impl<'a> Parser<'a> {
         &mut self,
         s: &State,
         mut start: usize,
-        key: raw::String,
+        key: Option<Key>,
     ) -> Result<(Id, Option<StringId>)> {
         let empty = self.data.insert_str("");
         let mapping_id = self.placeholder(s.prefix, s.parent);
 
         let mut items = Vec::new();
         let mut previous_ws = None;
-        let mut current_key = Some(key);
-
         let indent = self.indent_from(start);
 
         // Finding a mapping on a smaller indentation level than the parent
@@ -1150,8 +1294,15 @@ impl<'a> Parser<'a> {
             return Ok((mapping_id, Some(s.prefix)));
         }
 
+        let key = match key {
+            Some(key) => key,
+            None => self.explicit_key(indent)?,
+        };
+
+        let mut current_key = Some(key);
+
         while let Some(key) = current_key.take() {
-            if !matches!(self.peek1(), b':') {
+            if key.no_value.is_none() && !matches!(self.peek1(), b':') {
                 self.bump(1);
                 return Err(Error::new(start..self.n, ErrorKind::BadMappingSeparator));
             }
@@ -1159,28 +1310,42 @@ impl<'a> Parser<'a> {
             let item_prefix = previous_ws.take().unwrap_or(empty);
             let item_id = self.placeholder(item_prefix, Some(mapping_id));
 
-            self.bump(1);
+            if let Some(node) = key.node {
+                self.data.set_parent(node, item_id);
+            }
 
-            let value_prefix = self.ws();
-
-            let (value, ws) = if self.is_empty_value(value_prefix, indent, false) {
-                self.empty_value(value_prefix, item_id)
+            let (value, ws) = if let Some(ws) = key.no_value {
+                self.empty_value(ws, item_id)
             } else {
-                self.value(
-                    &State::new(value_prefix)
-                        .with_parent(item_id)
-                        .with_tabular()
-                        .with_parent_indent(indent),
-                )?
+                let colon = self.n;
+                self.bump(1);
+
+                let value_prefix = self.ws();
+
+                if key.explicit && self.tab_before_collection(value_prefix) {
+                    return Err(Error::new(colon..self.n, ErrorKind::BadMappingSeparator));
+                }
+
+                if self.is_empty_value(value_prefix, indent, false) {
+                    self.empty_value(value_prefix, item_id)
+                } else {
+                    self.value(
+                        &State::new(value_prefix)
+                            .with_parent(item_id)
+                            .with_tabular()
+                            .with_parent_indent(indent),
+                    )?
+                }
             };
 
             self.data.replace(
                 item_id,
                 raw::MappingItem {
-                    key,
+                    key: key.string,
                     value,
                     separator_prefix: empty,
-                    key_only: false,
+                    key_only: key.no_value.is_some(),
+                    key_node: key.node,
                 },
             );
             items.push(item_id);
@@ -1193,7 +1358,7 @@ impl<'a> Parser<'a> {
             }
 
             start = self.n;
-            current_key = self.next_mapping_key()?;
+            current_key = self.next_mapping_key(indent)?;
         }
 
         self.data.replace(
@@ -1334,10 +1499,14 @@ impl<'a> Parser<'a> {
         }
 
         let key_start = self.n;
+        let explicit = matches!(self.peek(), [b'?', ws_or_flow!()]);
 
         // An implicit key in a flow sequence is restricted to a single line.
-        let key = match self.flow_key()? {
-            Some((key, true)) if !self.string(start).contains(&raw::NEWLINE) => key,
+        let (key, separator) = match self.flow_key()? {
+            Some((key, true)) if explicit || !self.string(start).contains(&raw::NEWLINE) => {
+                (key, true)
+            }
+            Some((key, false)) if explicit => (key, false),
             _ => {
                 self.n = start;
                 return self.value(&State::new(prefix).with_parent(item).with_inline());
@@ -1353,7 +1522,13 @@ impl<'a> Parser<'a> {
         let empty = self.data.insert_str("");
         let mapping = self.placeholder(prefix, Some(item));
         let pair = self.placeholder(empty, Some(mapping));
-        let (value, ws) = self.flow_value(pair)?;
+
+        let (value, ws) = if separator {
+            self.flow_value(pair)?
+        } else {
+            let separator = self.data.insert_str(" ");
+            (self.placeholder(separator, Some(pair)), None)
+        };
 
         self.data.replace(
             pair,
@@ -1361,7 +1536,8 @@ impl<'a> Parser<'a> {
                 key,
                 value,
                 separator_prefix: empty,
-                key_only: false,
+                key_only: !separator,
+                key_node: None,
             },
         );
 
@@ -1400,6 +1576,25 @@ impl<'a> Parser<'a> {
         let start = self.n;
 
         match self.peek() {
+            [b'?', ws_or_flow!()] => {
+                self.bump(1);
+                self.skip_ws();
+
+                let (id, separator) = if self.is_eof()
+                    || matches!(self.peek(), [b',' | b']' | b'}', _] | [b':', ws_or_flow!()])
+                {
+                    (self.data.insert_str(""), self.peek1() == b':')
+                } else if let Some((key, separator)) = self.flow_key()? {
+                    (key.id, separator)
+                } else {
+                    self.n = start;
+                    return Ok(None);
+                };
+
+                let original = self.data.insert_str(self.string(start));
+                let key = raw::String::new(raw::RawStringKind::Original, id, original);
+                Ok(Some((key, separator)))
+            }
             [b':', ws_or_flow!()] => {
                 let key = self.data.insert_str("");
                 Ok(Some((
@@ -1837,6 +2032,10 @@ impl<'a> Parser<'a> {
             [b'-', ws!(EOF)] if !s.inline => {
                 return self.sequence(s);
             }
+            [b'?', ws!(EOF)] if !s.inline => {
+                let start = self.n;
+                return self.mapping_or_nul(s, start, None);
+            }
             [b'"', _] => {
                 let start = self.n;
                 let string = self.double_quoted()?;
@@ -2045,9 +2244,13 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// Parse the next key of a block mapping, or `None` at end of input or a
-    /// line starting with `:`.
-    fn next_mapping_key(&mut self) -> Result<Option<raw::String>> {
+    /// Parse the next key of a block mapping at `indent`, or `None` at end of
+    /// input.
+    fn next_mapping_key(&mut self, indent: usize) -> Result<Option<Key>> {
+        if matches!(self.peek(), [b'?', ws!(EOF)]) {
+            return Ok(Some(self.explicit_key(indent)?));
+        }
+
         let props = self.n;
 
         if self.line_properties().is_some() {
@@ -2059,7 +2262,7 @@ impl<'a> Parser<'a> {
         let start = self.n;
 
         let key = match self.peek() {
-            [b':', ws!(EOF)] | [EOF, _] => return Ok(None),
+            [EOF, _] => return Ok(None),
             [b'[' | b'{', _] => self.block_collection_key(start),
             [b'"', _] => {
                 let string = self.double_quoted()?;
@@ -2073,11 +2276,8 @@ impl<'a> Parser<'a> {
         };
 
         if let Some(key) = key {
-            if props != start {
-                return Ok(Some(self.key_with_properties(props, &key)));
-            }
-
-            return Ok(Some(key));
+            let props = (props != start).then_some(props);
+            return Ok(Some(self.implicit_key(props, start, &key)));
         }
 
         let end = start.wrapping_add(trim_end(self.string(start)).len());

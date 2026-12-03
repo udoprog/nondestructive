@@ -534,7 +534,10 @@ impl<'a> Value<'a> {
             match self.data.raw(id) {
                 Raw::Mapping(raw) => stack.extend(raw.items.iter().rev()),
                 Raw::Sequence(raw) => stack.extend(raw.items.iter().rev()),
-                Raw::MappingItem(raw) => stack.push(raw.value),
+                Raw::MappingItem(raw) => {
+                    stack.push(raw.value);
+                    stack.extend(raw.key_node);
+                }
                 Raw::SequenceItem(raw) => stack.push(raw.value),
                 _ => {}
             }

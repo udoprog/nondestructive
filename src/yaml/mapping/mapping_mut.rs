@@ -321,6 +321,7 @@ impl<'a> MappingMut<'a> {
                 value,
                 separator_prefix,
                 key_only: false,
+                key_node: None,
             }),
         );
 
@@ -442,6 +443,7 @@ impl<'a> MappingMut<'a> {
                 value,
                 separator_prefix,
                 key_only: false,
+                key_node: None,
             }),
         );
 

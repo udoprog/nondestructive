@@ -416,8 +416,13 @@ fn to_json(value: &yaml::Value<'_>, depth: usize) -> Result<serde_json::Value, S
         yaml::Any::Mapping(map) => {
             let mut out = serde_json::Map::new();
 
-            for (key, value) in map {
-                out.insert(key.to_str_lossy().into_owned(), to_json(&value, depth + 1)?);
+            for (key, value) in map.entries() {
+                let key = match key.as_value() {
+                    Some(key) if key.alias().is_some() => json_key(&key, depth + 1)?,
+                    _ => key.as_bstr().to_str_lossy().into_owned(),
+                };
+
+                out.insert(key, to_json(&value, depth + 1)?);
             }
 
             J::Object(out)
@@ -427,6 +432,15 @@ fn to_json(value: &yaml::Value<'_>, depth: usize) -> Result<serde_json::Value, S
         }
         any => return Err(format!("unsupported value: {any:?}")),
     })
+}
+
+/// The JSON key for an alias used as a key, which names a scalar.
+fn json_key(key: &yaml::Value<'_>, depth: usize) -> Result<String, String> {
+    match to_json(key, depth)? {
+        serde_json::Value::String(s) => Ok(s),
+        serde_json::Value::Null => Ok(String::new()),
+        other => Ok(other.to_string()),
+    }
 }
 
 /// Compare JSON values, treating numbers by value (`1` == `1.0`).

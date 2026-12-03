@@ -3,7 +3,7 @@ use core::fmt;
 use bstr::BStr;
 
 use crate::yaml::data::{Data, Id};
-use crate::yaml::mapping::Iter;
+use crate::yaml::mapping::{Entries, Iter};
 use crate::yaml::Value;
 
 /// Accessor for a mapping.
@@ -277,6 +277,31 @@ impl<'a> Mapping<'a> {
     #[inline]
     pub fn iter(&self) -> Iter<'a> {
         Iter::new(self.data, &self.data.mapping(self.id).items)
+    }
+
+    /// Iterate over the entries of the mapping, with each key as a [`Key`]
+    /// which gives access to it as a value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let doc = yaml::from_slice("? !!str one\n: 1\ntwo: 2\n")?;
+    /// let root = doc.as_ref().as_mapping().context("missing root mapping")?;
+    ///
+    /// let mut it = root.entries();
+    /// let (key, value) = it.next().context("missing entry")?;
+    /// assert_eq!(key.as_bstr(), "one");
+    /// assert_eq!(key.as_value().and_then(|v| v.tag()), Some("!!str".into()));
+    /// assert_eq!(value.as_u32(), Some(1));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    #[inline]
+    pub fn entries(&self) -> Entries<'a> {
+        Entries::new(self.data, &self.data.mapping(self.id).items)
     }
 }
 

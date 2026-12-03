@@ -486,7 +486,7 @@ impl Raw {
                     write!(f, "{}", data.prefix(id))?;
                 }
 
-                raw.display(data, f)?;
+                raw.display(data, f, None)?;
             }
             Raw::Sequence(raw) => {
                 raw.display(data, f, prefix)?;
@@ -538,7 +538,7 @@ impl Raw {
             }
             Raw::MappingItem(raw) => {
                 write_prefix(data, o, prefix)?;
-                raw.write_to(data, o)?;
+                raw.write_to(data, o, None)?;
             }
             Raw::SequenceItem(raw) => {
                 write_prefix(data, o, prefix)?;
@@ -1358,6 +1358,10 @@ impl Mapping {
         matches!(self.kind, MappingKind::Inline { .. } | MappingKind::Pair)
     }
 
+    fn block_indent(&self) -> Option<usize> {
+        (!self.is_flow()).then_some(self.indent)
+    }
+
     /// Test if the mapping is written inside `{` and `}`. A pair which no
     /// longer has exactly one item gets them so that it stays one mapping.
     fn has_braces(&self) -> bool {
@@ -1393,7 +1397,7 @@ impl Mapping {
         while let Some(id) = it.next() {
             let item = data.mapping_item(*id);
             write!(f, "{}", data.prefix(*id))?;
-            item.display(data, f)?;
+            item.display(data, f, self.block_indent())?;
 
             if flow && it.peek().is_some() {
                 write!(f, ",")?;
@@ -1435,7 +1439,8 @@ impl Mapping {
 
         while let Some(id) = it.next() {
             o.write_all(data.prefix(*id))?;
-            data.mapping_item(*id).write_to(data, o)?;
+            data.mapping_item(*id)
+                .write_to(data, o, self.block_indent())?;
 
             if flow && it.peek().is_some() {
                 write!(o, ",")?;
@@ -1476,6 +1481,11 @@ pub(crate) struct MappingItem {
     #[cfg_attr(feature = "serde-edits", serde(default))]
     #[cfg_attr(feature = "musli02", musli(default))]
     pub(crate) key_only: bool,
+    /// The key as a node, for explicit keys and keys with properties or
+    /// aliases. It is only read; the key is written from `key`.
+    #[cfg_attr(feature = "serde-edits", serde(default))]
+    #[cfg_attr(feature = "musli02", musli(default))]
+    pub(crate) key_node: Option<Id>,
 }
 
 impl MappingItem {
@@ -1484,10 +1494,27 @@ impl MappingItem {
         !self.key_only || !matches!(data.raw(self.value), Raw::Null(Null::Empty))
     }
 
-    fn display(&self, data: &Data, f: &mut fmt::Formatter) -> fmt::Result {
+    /// The indentation to put a `:` on a line of its own at, for an explicit
+    /// block key which had no value when parsed but has one now.
+    fn separator_indent(&self, data: &Data, indent: Option<usize>) -> Option<usize> {
+        let indent = indent?;
+
+        if self.key_only && self.key_node.is_some() && data.str(self.key.original).starts_with(b"?")
+        {
+            return Some(indent);
+        }
+
+        None
+    }
+
+    fn display(&self, data: &Data, f: &mut fmt::Formatter, indent: Option<usize>) -> fmt::Result {
         self.key.display(data, f)?;
 
         if self.has_separator(data) {
+            if let Some(indent) = self.separator_indent(data, indent) {
+                write!(f, "\n{:indent$}", "")?;
+            }
+
             write!(f, ":")?;
         }
 
@@ -1496,13 +1523,17 @@ impl MappingItem {
         Ok(())
     }
 
-    fn write_to<O>(&self, data: &Data, o: &mut O) -> io::Result<()>
+    fn write_to<O>(&self, data: &Data, o: &mut O, indent: Option<usize>) -> io::Result<()>
     where
         O: ?Sized + io::Write,
     {
         self.key.write_to(data, o)?;
 
         if self.has_separator(data) {
+            if let Some(indent) = self.separator_indent(data, indent) {
+                write!(o, "\n{:indent$}", "")?;
+            }
+
             write!(o, ":")?;
         }
 

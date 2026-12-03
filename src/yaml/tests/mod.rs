@@ -3,6 +3,7 @@
 mod actions;
 mod block;
 mod escape;
+mod explicit_key;
 mod float_output;
 mod flow;
 mod insert_key;
