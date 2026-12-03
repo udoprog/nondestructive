@@ -1,0 +1,2 @@
+# yaml-test-suite inputs are compared byte for byte.
+/tests/yaml-test-suite/data/** -text
