@@ -8,7 +8,8 @@ use crate::toml::{Array, Datetime, TableMut, ValueMut};
 ///
 /// Values are pushed into an inline array with the separators of its last
 /// item, so one-line and multi-line arrays keep their style. An array of
-/// tables only takes tables, through [`ArrayMut::push_table`].
+/// tables only takes tables, through [`ArrayMut::push_table`] and
+/// [`ArrayMut::insert_table`].
 ///
 /// # Examples
 ///
@@ -154,8 +155,15 @@ impl<'a> ArrayMut<'a> {
     /// Push a date, time or date-time. Does nothing if it is none of the
     /// kinds TOML has, or to an array of tables.
     pub fn push_datetime(&mut self, value: Datetime) {
+        self.insert_datetime(usize::MAX, value);
+    }
+
+    /// Insert a date, time or date-time at `index`, or at the end if `index`
+    /// is past it. Does nothing if it is none of the kinds TOML has, or to
+    /// an array of tables.
+    pub fn insert_datetime(&mut self, index: usize, value: Datetime) {
         if let Some(raw) = edit::new_datetime(value) {
-            self.data.insert_element(self.id, usize::MAX, raw);
+            self.data.insert_element(self.id, index, raw);
         }
     }
 
@@ -163,9 +171,31 @@ impl<'a> ArrayMut<'a> {
     ///
     /// Does nothing to an array of tables.
     pub fn push_array(&mut self) -> ArrayMut<'_> {
+        self.insert_array(usize::MAX)
+    }
+
+    /// Insert an empty inline array at `index`, or at the end if `index` is
+    /// past it.
+    ///
+    /// Does nothing to an array of tables.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = [1, 3]\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut a = root.get_mut("a").and_then(|v| v.into_array_mut()).context("missing a")?;
+    /// a.insert_array(1).push_i64(2);
+    /// assert_eq!(doc.to_string(), "a = [1, [2], 3]\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_array(&mut self, index: usize) -> ArrayMut<'_> {
         let id = self
             .data
-            .insert_element(self.id, usize::MAX, edit::new_array())
+            .insert_element(self.id, index, edit::new_array())
             .unwrap_or(Id::DANGLING);
 
         ArrayMut::new(self.data, id)
@@ -188,7 +218,36 @@ impl<'a> ArrayMut<'a> {
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     pub fn push_table(&mut self) -> TableMut<'_> {
-        let id = self.data.push_table(self.id).unwrap_or(Id::DANGLING);
+        self.insert_table(usize::MAX)
+    }
+
+    /// Insert an empty table at `index`, or at the end if `index` is past
+    /// it: a new `[[header]]` section before the one of the table at
+    /// `index` in an array of tables, or an inline table into an inline
+    /// array.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[[bin]]\nname = \"a\"\n\n[[bin]]\nname = \"c\"\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut bin = root.get_mut("bin").and_then(|v| v.into_array_mut()).context("missing bin")?;
+    /// bin.insert_table(1).insert_string("name", "b");
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     "[[bin]]\nname = \"a\"\n\n[[bin]]\nname = \"b\"\n\n[[bin]]\nname = \"c\"\n"
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_table(&mut self, index: usize) -> TableMut<'_> {
+        let id = self
+            .data
+            .insert_table_element(self.id, index)
+            .unwrap_or(Id::DANGLING);
+
         TableMut::new(self.data, id)
     }
 }

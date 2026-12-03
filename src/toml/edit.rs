@@ -636,11 +636,21 @@ impl Data {
         }
     }
 
-    /// Write `key = value` in the section of `table`, after the keys already
-    /// written with the same dotted prefix.
-    fn add_line(&mut self, table: Id, key: &str, value: Id) -> Option<()> {
+    /// Write `key = value` in the section of `table`, before the first line
+    /// written for the key `next` of the table if there is one, else after
+    /// the keys already written with the same dotted prefix.
+    fn add_line(&mut self, table: Id, key: &str, value: Id, next: Option<&str>) -> Option<()> {
         let (section, mut path) = self.section_of(table)?;
         let parent_len = path.len();
+
+        let next = next.map(|next| {
+            let mut next_path = path.clone();
+            next_path.push(next.into());
+            next_path
+        });
+
+        let is_next = |p: &[Box<str>]| next.as_ref().is_some_and(|next| p.starts_with(next));
+
         path.push(key.into());
         let key = format_path(&path);
 
@@ -661,14 +671,19 @@ impl Data {
                     return None;
                 };
 
-                let index = items
-                    .iter()
-                    .rposition(|i| in_parent(&i.path))
-                    .and_then(|i| i.checked_add(1))
-                    .unwrap_or(items.len());
+                let before = items.iter().position(|i| is_next(&i.path));
 
-                let eq = items
-                    .last()
+                let index = before.unwrap_or_else(|| {
+                    items
+                        .iter()
+                        .rposition(|i| in_parent(&i.path))
+                        .and_then(|i| i.checked_add(1))
+                        .unwrap_or(items.len())
+                });
+
+                let eq = before
+                    .and_then(|n| items.get(n))
+                    .or(items.last())
                     .map_or_else(|| " = ".into(), |item| item.eq.clone());
 
                 let pad = (" ", if trailing.is_empty() { " " } else { "" });
@@ -696,12 +711,17 @@ impl Data {
                     .and_then(|n| n.checked_add(start))
                     .unwrap_or(self.items.len());
 
+                let mut before = None;
                 let mut after = None;
                 let mut last = None;
 
                 for (n, item) in self.items.iter().enumerate().take(end).skip(start) {
                     if let Item::KeyValue { path, .. } = item {
                         last = Some(n);
+
+                        if before.is_none() && is_next(path) {
+                            before = Some(n);
+                        }
 
                         if in_parent(path) {
                             after = Some(n);
@@ -711,13 +731,15 @@ impl Data {
 
                 let after = after.or(last);
 
-                let (indent, eq) = match after.and_then(|n| self.items.get(n)) {
+                let (indent, eq) = match before.or(after).and_then(|n| self.items.get(n)) {
                     Some(Item::KeyValue { prefix, eq, .. }) => (indent(prefix), eq.clone()),
                     _ => ("", " = ".into()),
                 };
 
                 let indent = String::from(indent);
-                let at = after.and_then(|n| n.checked_add(1)).unwrap_or(start);
+
+                let at =
+                    before.unwrap_or_else(|| after.and_then(|n| n.checked_add(1)).unwrap_or(start));
 
                 let item = Item::KeyValue {
                     prefix: Box::default(),
@@ -736,10 +758,26 @@ impl Data {
         Some(())
     }
 
-    /// Insert `key` with the value `raw` into `table`. An existing value
-    /// written as text is replaced where it is, anything else is removed
-    /// first.
-    pub(crate) fn insert_value(&mut self, table: Id, key: &str, raw: Raw) -> Option<Id> {
+    /// The key of `table` at `index`, and `index` clamped to its length.
+    fn entry_at(&self, table: Id, index: usize) -> Option<(Option<Box<str>>, usize)> {
+        let Raw::Table { entries, .. } = self.get(table)? else {
+            return None;
+        };
+
+        let next = entries.get(index).map(|e| e.0.clone());
+        Some((next, index.min(entries.len())))
+    }
+
+    /// Insert `key` with the value `raw` into `table` at `index`, or at the
+    /// end if `index` is past it. An existing value written as text is
+    /// replaced where it is, anything else is removed first.
+    pub(crate) fn insert_value(
+        &mut self,
+        table: Id,
+        index: usize,
+        key: &str,
+        raw: Raw,
+    ) -> Option<Id> {
         self.kind(table)?;
         self.attach(table);
 
@@ -752,20 +790,25 @@ impl Data {
             self.remove_key(table, key);
         }
 
+        let (next, index) = self.entry_at(table, index)?;
         let value = self.alloc(raw);
-        self.add_line(table, key, value)?;
-        self.entries_mut(table)?.push((key.into(), value));
+        self.add_line(table, key, value, next.as_deref())?;
+        self.entries_mut(table)?.insert(index, (key.into(), value));
         Some(value)
     }
 
-    /// Insert a new table at `key`: an inline table into an inline table,
-    /// else a table with a `[header]`. Returns the logical table.
-    pub(crate) fn insert_table(&mut self, table: Id, key: &str) -> Option<Id> {
+    /// Insert a new table at `key` and `index`: an inline table into an
+    /// inline table, else a table with a `[header]`. Returns the logical
+    /// table.
+    ///
+    /// The header goes before the first header written for the keys from
+    /// `index` on, else after the sections of `table` and its sub-tables.
+    pub(crate) fn insert_table(&mut self, table: Id, index: usize, key: &str) -> Option<Id> {
         let (section, _) = self.section_of(table)?;
 
         if let TableKind::Inline { .. } = self.kind(section)? {
             let raw = self.new_inline_table();
-            let id = self.insert_value(table, key, raw)?;
+            let id = self.insert_value(table, index, key, raw)?;
 
             return match self.get(id)? {
                 Raw::InlineTable { table, .. } => Some(*table),
@@ -779,10 +822,35 @@ impl Data {
         let mut path = self.path_of(table)?;
         path.push(key.into());
 
-        let at = self
-            .region_end(&self.subtree(section))
-            .and_then(|n| n.checked_add(1))
-            .unwrap_or(self.items.len());
+        let (_, index) = self.entry_at(table, index)?;
+
+        let later = match self.get(table)? {
+            Raw::Table { entries, .. } => entries
+                .iter()
+                .skip(index)
+                .flat_map(|e| self.subtree(e.1))
+                .collect::<BTreeSet<_>>(),
+            _ => BTreeSet::new(),
+        };
+
+        // Only headers after the start of the section can be inserted
+        // before, so the keys of the section stay with it.
+        let start = self.section_start(section).unwrap_or(0);
+
+        let before = self
+            .items
+            .iter()
+            .enumerate()
+            .skip(start)
+            .find_map(|(n, item)| {
+                matches!(item, Item::Table { table, .. } if later.contains(table)).then_some(n)
+            });
+
+        let at = before.unwrap_or_else(|| {
+            self.region_end(&self.subtree(section))
+                .and_then(|n| n.checked_add(1))
+                .unwrap_or(self.items.len())
+        });
 
         let id = self.insert(Raw::Table {
             entries: Vec::new(),
@@ -800,7 +868,7 @@ impl Data {
         };
 
         self.insert_item(at, item, "", true);
-        self.entries_mut(table)?.push((key.into(), id));
+        self.entries_mut(table)?.insert(index, (key.into(), id));
         Some(id)
     }
 
@@ -886,7 +954,13 @@ impl Data {
             return id;
         };
 
-        self.insert_value(table, &key, raw).unwrap_or(id)
+        let index = match self.get(table) {
+            Some(Raw::Table { entries, .. }) => entries.iter().position(|e| e.0 == key),
+            _ => None,
+        };
+
+        self.insert_value(table, index.unwrap_or(usize::MAX), &key, raw)
+            .unwrap_or(id)
     }
 
     /// Insert into an inline array, or push if `index` is past its end.
@@ -912,29 +986,42 @@ impl Data {
         Some(value)
     }
 
-    /// Append a table to an array of tables, with a `[[header]]` after the
-    /// last one's section, or an inline table to an inline array.
-    pub(crate) fn push_table(&mut self, array: Id) -> Option<Id> {
-        let last = match self.get(array)? {
+    /// Insert a table into an array of tables at `index`, or at the end if
+    /// `index` is past it, or an inline table into an inline array. A new
+    /// `[[header]]` goes before the header of the table at `index`, else
+    /// after the last one's section.
+    pub(crate) fn insert_table_element(&mut self, array: Id, index: usize) -> Option<Id> {
+        let (next, last, index) = match self.get(array)? {
             Raw::Array { .. } => {
                 let raw = self.new_inline_table();
-                let id = self.insert_element(array, usize::MAX, raw)?;
+                let id = self.insert_element(array, index, raw)?;
 
                 return match self.get(id)? {
                     Raw::InlineTable { table, .. } => Some(*table),
                     _ => None,
                 };
             }
-            Raw::TableArray(tables) => tables.last().copied(),
+            Raw::TableArray(tables) => (
+                tables.get(index).copied(),
+                tables.last().copied(),
+                index.min(tables.len()),
+            ),
             _ => return None,
         };
 
-        let existing = last.and_then(|last| {
-            self.items.iter().find_map(|item| match item {
-                Item::Table { table, header, .. } if *table == last => Some(header.clone()),
-                _ => None,
-            })
-        });
+        let header_of = |id: Id| {
+            self.items
+                .iter()
+                .enumerate()
+                .find_map(|(n, item)| match item {
+                    Item::Table { table, header, .. } if *table == id => Some((n, header.clone())),
+                    _ => None,
+                })
+        };
+
+        let before = next.and_then(header_of);
+        let existing = before.clone().or_else(|| last.and_then(header_of));
+        let existing = existing.map(|(_, header)| header);
 
         let header = if let Some(header) = existing {
             header
@@ -945,10 +1032,13 @@ impl Data {
             header.into()
         };
 
-        let at = self
-            .region_end(&self.subtree(array))
-            .and_then(|n| n.checked_add(1))
-            .unwrap_or(self.items.len());
+        let at = match before {
+            Some((n, _)) => n,
+            None => self
+                .region_end(&self.subtree(array))
+                .and_then(|n| n.checked_add(1))
+                .unwrap_or(self.items.len()),
+        };
 
         let id = self.insert(Raw::Table {
             entries: Vec::new(),
@@ -964,7 +1054,7 @@ impl Data {
         self.insert_item(at, item, "", true);
 
         if let Some(Raw::TableArray(tables)) = self.get_mut(array) {
-            tables.push(id);
+            tables.insert(index, id);
         }
 
         Some(id)

@@ -50,7 +50,7 @@ pub struct TableMut<'a> {
 }
 
 macro_rules! insert {
-    ($(#[$meta:meta])* $name:ident, $ty:ty, $raw:expr) => {
+    ($(#[$meta:meta])* $name:ident, $at:ident, $ty:ty, $raw:expr, $lit:literal, $out:literal) => {
         $(#[$meta])*
         ///
         /// An existing value written as text is replaced where it is,
@@ -59,8 +59,36 @@ macro_rules! insert {
         where
             K: AsRef<str>,
         {
+            self.$at(usize::MAX, key, value);
+        }
+
+        #[doc = concat!("Like [`TableMut::", stringify!($name), "`], but inserts at `index` of the")]
+        /// table's keys, or at the end if `index` is past it.
+        /// The line is written before the first line of the key
+        /// at `index` when that key is written in the same section.
+        ///
+        /// An existing value written as text is replaced where it is,
+        /// anything else at `key` is removed first.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use anyhow::Context;
+        /// use nondestructive::toml;
+        ///
+        /// let mut doc = toml::from_slice("a = 1\nc = 3 # c\n")?;
+        /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+        #[doc = concat!("root.", stringify!($at), "(1, \"b\", ", $lit, ");")]
+        /// assert_eq!(root.as_ref().iter().map(|(k, _)| k).collect::<Vec<_>>(), ["a", "b", "c"]);
+        #[doc = concat!("assert_eq!(doc.to_string(), \"a = 1\\nb = ", $out, "\\nc = 3 # c\\n\");")]
+        /// # Ok::<_, anyhow::Error>(())
+        /// ```
+        pub fn $at<K>(&mut self, index: usize, key: K, value: $ty)
+        where
+            K: AsRef<str>,
+        {
             let raw = $raw(value);
-            self.data.insert_value(self.id, key.as_ref(), raw);
+            self.data.insert_value(self.id, index, key.as_ref(), raw);
         }
     };
 }
@@ -164,12 +192,12 @@ impl<'a> TableMut<'a> {
 
     insert! {
         /// Insert a basic string.
-        insert_string, &str, edit::new_string
+        insert_string, insert_string_at, &str, edit::new_string, "\"x\"", "\\\"x\\\""
     }
 
     insert! {
         /// Insert a boolean.
-        insert_bool, bool, Raw::Bool
+        insert_bool, insert_bool_at, bool, Raw::Bool, "true", "true"
     }
 
     insert! {
@@ -189,12 +217,12 @@ impl<'a> TableMut<'a> {
         /// assert_eq!(doc.to_string(), "[a]\nx.y = 1 # c\nx.z = 2\n");
         /// # Ok::<_, anyhow::Error>(())
         /// ```
-        insert_i64, i64, edit::new_integer
+        insert_i64, insert_i64_at, i64, edit::new_integer, "2", "2"
     }
 
     insert! {
         /// Insert a float.
-        insert_f64, f64, edit::new_float
+        insert_f64, insert_f64_at, f64, edit::new_float, "2.5", "2.5"
     }
 
     /// Insert a date, time or date-time. Does nothing if it is none of the
@@ -203,8 +231,19 @@ impl<'a> TableMut<'a> {
     where
         K: AsRef<str>,
     {
+        self.insert_datetime_at(usize::MAX, key, value);
+    }
+
+    /// Insert a date, time or date-time at `index`, or at the end if
+    /// `index` is past it. Does nothing if it is none of the kinds TOML has.
+    ///
+    /// See [`TableMut::insert_string_at`] for where it is written.
+    pub fn insert_datetime_at<K>(&mut self, index: usize, key: K, value: Datetime)
+    where
+        K: AsRef<str>,
+    {
         if let Some(raw) = edit::new_datetime(value) {
-            self.data.insert_value(self.id, key.as_ref(), raw);
+            self.data.insert_value(self.id, index, key.as_ref(), raw);
         }
     }
 
@@ -213,9 +252,20 @@ impl<'a> TableMut<'a> {
     where
         K: AsRef<str>,
     {
+        self.insert_array_at(usize::MAX, key)
+    }
+
+    /// Insert an empty inline array at `index`, or at the end if `index` is
+    /// past it.
+    ///
+    /// See [`TableMut::insert_string_at`] for where it is written.
+    pub fn insert_array_at<K>(&mut self, index: usize, key: K) -> ArrayMut<'_>
+    where
+        K: AsRef<str>,
+    {
         let id = self
             .data
-            .insert_value(self.id, key.as_ref(), edit::new_array())
+            .insert_value(self.id, index, key.as_ref(), edit::new_array())
             .unwrap_or(Id::DANGLING);
 
         ArrayMut::new(self.data, id)
@@ -241,9 +291,34 @@ impl<'a> TableMut<'a> {
     where
         K: AsRef<str>,
     {
+        self.insert_inline_table_at(usize::MAX, key)
+    }
+
+    /// Insert an empty inline table at `index`, or at the end if `index` is
+    /// past it.
+    ///
+    /// See [`TableMut::insert_string_at`] for where it is written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("t = { a = 1, c = 3 }\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_into_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    /// t.insert_inline_table_at(1, "b").insert_i64("x", 2);
+    /// assert_eq!(doc.to_string(), "t = { a = 1, b = { x = 2 }, c = 3 }\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_inline_table_at<K>(&mut self, index: usize, key: K) -> TableMut<'_>
+    where
+        K: AsRef<str>,
+    {
         let raw = self.data.new_inline_table();
 
-        let id = match self.data.insert_value(self.id, key.as_ref(), raw) {
+        let id = match self.data.insert_value(self.id, index, key.as_ref(), raw) {
             Some(id) => match self.data.get(id) {
                 Some(Raw::InlineTable { table, .. }) => *table,
                 _ => id,
@@ -275,9 +350,40 @@ impl<'a> TableMut<'a> {
     where
         K: AsRef<str>,
     {
+        self.insert_table_at(usize::MAX, key)
+    }
+
+    /// Insert an empty table with a `[header]` at `index` of the table's
+    /// keys, or at the end if `index` is past it. In an inline table, an
+    /// inline table is inserted instead.
+    ///
+    /// The header is written before the first header written for the keys
+    /// from `index` on, else after the sections of this table and its
+    /// sub-tables. Keys written as lines in the table's own section always
+    /// come before its headers in the file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[package]\nname = \"foo\"\n\n[dependencies]\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_table_at(1, "features").insert_bool("default", true);
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     "[package]\nname = \"foo\"\n\n[features]\ndefault = true\n\n[dependencies]\n"
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_table_at<K>(&mut self, index: usize, key: K) -> TableMut<'_>
+    where
+        K: AsRef<str>,
+    {
         let id = self
             .data
-            .insert_table(self.id, key.as_ref())
+            .insert_table(self.id, index, key.as_ref())
             .unwrap_or(Id::DANGLING);
 
         TableMut::new(self.data, id)

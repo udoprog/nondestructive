@@ -11,7 +11,8 @@
 //! * `roundtrip`: `write_to` or `Display` does not reproduce the input byte
 //!   for byte.
 //! * `json`: the parsed document does not match the case's tagged JSON.
-//! * `edit`: after inserting a key into every table, or removing the last key
+//! * `edit`: after inserting a key into every table, inserting a key at the
+//!   start and a table in the middle of every table, or removing the last key
 //!   of every table, the output does not parse back to the edited values.
 //!
 //! Failures that are known are listed in `tests/toml-test/known-failures.txt`
@@ -332,6 +333,18 @@ fn check_edit(doc: &toml::Document) -> Result<(), String> {
         }
     }
 
+    let mut inserted_at = doc.clone();
+
+    for &id in &ids {
+        if let Some(mut table) = inserted_at.value_mut(id).into_table_mut() {
+            table.insert_i64_at(0, "toml-test-edit", 1);
+            let middle = table.len() / 2;
+            table
+                .insert_table_at(middle, "toml-test-table")
+                .insert_i64("k", 2);
+        }
+    }
+
     let mut removed = doc.clone();
 
     for &id in &ids {
@@ -344,7 +357,11 @@ fn check_edit(doc: &toml::Document) -> Result<(), String> {
         }
     }
 
-    for (what, doc) in [("insert", inserted), ("remove", removed)] {
+    for (what, doc) in [
+        ("insert", inserted),
+        ("insert at", inserted_at),
+        ("remove", removed),
+    ] {
         let output = doc.to_string();
         let reparsed = toml::from_slice(&output)
             .map_err(|e| format!("{what}: output does not parse: {e}\n{output}"))?;

@@ -518,3 +518,252 @@ fn insert_into_implicit_table_defined_later() {
         "[a.b.c]\nx = 1\n\n[a]\ny = 2\nb.z = 3\n",
     );
 }
+
+/// A form of a value which keeps the order of keys.
+fn ordered(value: Value<'_>) -> String {
+    match value.as_any() {
+        Any::Table(table) => {
+            let entries = table
+                .iter()
+                .map(|(k, v)| format!("{k:?}: {}", ordered(v)))
+                .collect::<Vec<_>>();
+            format!("{{{}}}", entries.join(", "))
+        }
+        Any::Array(array) => {
+            let items = array.iter().map(ordered).collect::<Vec<_>>();
+            format!("[{}]", items.join(", "))
+        }
+        any => format!("{any:?}"),
+    }
+}
+
+/// Like [`edit`], but the output must also parse back with keys in the
+/// same order as the edited document.
+#[track_caller]
+fn edit_ordered(input: &str, f: impl FnOnce(&mut Document), expected: &str) {
+    let mut doc = toml::from_slice(input).unwrap();
+    f(&mut doc);
+    assert_eq!(doc.to_string(), expected);
+
+    let reparsed = toml::from_slice(expected).unwrap();
+    assert_eq!(ordered(doc.as_ref()), ordered(reparsed.as_ref()));
+}
+
+fn keys(doc: &mut Document, path: &[&str]) -> Vec<String> {
+    table(doc, path)
+        .into_ref()
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .collect()
+}
+
+#[test]
+fn insert_at_root() {
+    edit_ordered(
+        "# head\na = 1 # one\n\n# about c\nc = 3\n",
+        |doc| {
+            let mut root = root(doc);
+            root.insert_i64_at(1, "b", 2);
+            root.insert_string_at(0, "first", "x");
+            root.insert_bool_at(99, "last", true);
+        },
+        "first = \"x\"\n# head\na = 1 # one\nb = 2\n\n# about c\nc = 3\nlast = true\n",
+    );
+}
+
+#[test]
+fn insert_at_header() {
+    edit_ordered(
+        "[t] # t\n  a = 1\n  c = 3\n\n[u]\n",
+        |doc| {
+            let mut t = table(doc, &["t"]);
+            t.insert_f64_at(0, "z", 0.5);
+            t.insert_i64_at(2, "b", 2);
+            assert_eq!(keys(doc, &["t"]), ["z", "a", "b", "c"]);
+        },
+        "[t] # t\n  z = 0.5\n  a = 1\n  b = 2\n  c = 3\n\n[u]\n",
+    );
+}
+
+#[test]
+fn insert_at_dotted() {
+    edit_ordered(
+        "x.a = 1\ny = 0\nx.c = 3\n",
+        |doc| {
+            table(doc, &["x"]).insert_i64_at(1, "b", 2);
+            assert_eq!(keys(doc, &["x"]), ["a", "b", "c"]);
+        },
+        "x.a = 1\ny = 0\nx.b = 2\nx.c = 3\n",
+    );
+
+    edit_ordered(
+        "[t]\nx.a = 1\nx.c.d = 3\n",
+        |doc| {
+            table(doc, &["t", "x"]).insert_i64_at(1, "b", 2);
+            table(doc, &["t", "x"]).insert_i64_at(0, "a0", 0);
+        },
+        "[t]\nx.a0 = 0\nx.a = 1\nx.b = 2\nx.c.d = 3\n",
+    );
+}
+
+#[test]
+fn insert_at_inline() {
+    edit_ordered(
+        "t = { a = 1, c = 3 }\n",
+        |doc| {
+            let mut t = table(doc, &["t"]);
+            t.insert_i64_at(1, "b", 2);
+            t.insert_i64_at(0, "z", 0);
+            t.insert_array_at(99, "arr").push_i64(1);
+        },
+        "t = { z = 0, a = 1, b = 2, c = 3, arr = [1] }\n",
+    );
+
+    edit_ordered(
+        "t = { x.a = 1, x.c = 3, y = 4 }\n",
+        |doc| {
+            table(doc, &["t", "x"]).insert_i64_at(1, "b", 2);
+        },
+        "t = { x.a = 1, x.b = 2, x.c = 3, y = 4 }\n",
+    );
+}
+
+#[test]
+fn insert_at_existing_key() {
+    // A value written as text is replaced where it is.
+    edit_ordered(
+        "a = 1\nb = 2\nc = 3\n",
+        |doc| {
+            root(doc).insert_i64_at(0, "c", 4);
+            assert_eq!(keys(doc, &[]), ["a", "b", "c"]);
+        },
+        "a = 1\nb = 2\nc = 4\n",
+    );
+
+    // A table is removed first, then inserted at the index.
+    edit_ordered(
+        "a = 1\nb.x = 2\nc = 3\n",
+        |doc| {
+            root(doc).insert_i64_at(0, "b", 4);
+            assert_eq!(keys(doc, &[]), ["b", "a", "c"]);
+        },
+        "b = 4\na = 1\nc = 3\n",
+    );
+}
+
+#[test]
+fn insert_table_at() {
+    edit_ordered(
+        "a = 1\n\n[x]\nk = 1\n\n[x.sub]\nq = 1\n\n[z]\n",
+        |doc| {
+            root(doc).insert_table_at(2, "y").insert_i64("k", 2);
+            assert_eq!(keys(doc, &[]), ["a", "x", "y", "z"]);
+            root(doc).insert_table_at(1, "w");
+        },
+        "a = 1\n\n[w]\n\n[x]\nk = 1\n\n[x.sub]\nq = 1\n\n[y]\nk = 2\n\n[z]\n",
+    );
+
+    // Before a key that is a value, the header still goes after the
+    // section's lines.
+    edit(
+        "[t]\na = 1\nb = 2\n",
+        |doc| {
+            table(doc, &["t"])
+                .insert_table_at(1, "s")
+                .insert_i64("k", 1);
+            assert_eq!(keys(doc, &["t"]), ["a", "s", "b"]);
+        },
+        "[t]\na = 1\nb = 2\n\n[t.s]\nk = 1\n",
+    );
+
+    edit_ordered(
+        "t = { a = 1, b = 2 }\n",
+        |doc| {
+            table(doc, &["t"])
+                .insert_table_at(1, "s")
+                .insert_i64("k", 1);
+        },
+        "t = { a = 1, s = { k = 1 }, b = 2 }\n",
+    );
+}
+
+#[test]
+fn insert_table_at_dotted_and_root() {
+    // `insert_table` in the root, before a key written as a header.
+    edit_ordered(
+        "a = 1\n\n[c]\nx = 1\n",
+        |doc| {
+            root(doc).insert_inline_table_at(1, "b").insert_i64("y", 2);
+            root(doc).insert_table_at(2, "bb").insert_i64("z", 3);
+        },
+        "a = 1\nb = { y = 2 }\n\n[bb]\nz = 3\n\n[c]\nx = 1\n",
+    );
+
+    edit_ordered(
+        "x.a = 1\n\n[x.c]\nk = 1\n",
+        |doc| {
+            table(doc, &["x"])
+                .insert_table_at(1, "b")
+                .insert_i64("k", 2);
+            assert_eq!(keys(doc, &["x"]), ["a", "b", "c"]);
+        },
+        "x.a = 1\n\n[x.b]\nk = 2\n\n[x.c]\nk = 1\n",
+    );
+}
+
+#[test]
+fn array_insert_at() {
+    edit_ordered(
+        "a = [\n  1,\n  3, # three\n]\n",
+        |doc| {
+            let mut a = root(doc)
+                .get_into_mut("a")
+                .unwrap()
+                .into_array_mut()
+                .unwrap();
+            a.insert_i64(1, 2);
+            a.insert_array(0).push_bool(true);
+            a.insert_table(99).insert_i64("k", 1);
+            a.insert_datetime(
+                1,
+                Datetime {
+                    date: Some(Date {
+                        year: 2026,
+                        month: 12,
+                        day: 3,
+                    }),
+                    time: None,
+                    offset: None,
+                },
+            );
+        },
+        "a = [\n  [true],\n  2026-12-03,\n  1,\n  2,\n  3, # three\n  { k = 1 },\n]\n",
+    );
+}
+
+#[test]
+fn array_of_tables_insert_at() {
+    edit_ordered(
+        "[[t]]\nn = 1\n\n[t.sub]\nx = 1\n\n[[t]]\nn = 3\n",
+        |doc| {
+            let mut t = root(doc).get_into_mut("t").unwrap().into_array_mut().unwrap();
+            t.insert_table(1).insert_i64("n", 2);
+            t.insert_table(0).insert_i64("n", 0);
+            t.insert_table(99).insert_i64("n", 4);
+        },
+        "[[t]]\nn = 0\n\n[[t]]\nn = 1\n\n[t.sub]\nx = 1\n\n[[t]]\nn = 2\n\n[[t]]\nn = 3\n\n[[t]]\nn = 4\n",
+    );
+}
+
+#[test]
+fn set_keeps_position() {
+    edit_ordered(
+        "a = 1\nb.x = 2\nc = 3\n",
+        |doc| {
+            let mut b = root(doc).get_into_mut("b").unwrap();
+            b.set_i64(5);
+            assert_eq!(keys(doc, &[]), ["a", "b", "c"]);
+        },
+        "a = 1\nb = 5\nc = 3\n",
+    );
+}
