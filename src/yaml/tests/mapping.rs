@@ -430,10 +430,20 @@ fn insert_at_flow_multiline() -> Result<()> {
     Ok(())
 }
 
+/// An index past the end appends instead of panicking.
 #[test]
-#[should_panic = "insertion index (is 2) should be <= len (is 1)"]
-fn insert_at_out_of_bounds() {
-    let mut doc = yaml::from_slice("{a: 1}").unwrap();
-    let mut root = doc.as_mut().into_mapping_mut().unwrap();
-    root.insert_bool_at(2, "b", true);
+fn insert_at_out_of_bounds() -> Result<()> {
+    for (input, expected) in [
+        ("{a: 1}", "{a: 1, b: true, c: ~}"),
+        ("a: 1\n", "a: 1\nb: true\nc: ~\n"),
+        ("{}", "{b: true, c: ~}"),
+    ] {
+        let mut doc = yaml::from_slice(input)?;
+        let mut root = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+        root.insert_bool_at(2, "b", true);
+        root.insert_null_at(usize::MAX, "c", yaml::Null::Tilde);
+        assert_eq!(doc.to_string(), expected, "insert into {input:?}");
+    }
+
+    Ok(())
 }

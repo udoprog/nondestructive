@@ -97,9 +97,7 @@ macro_rules! insert_float {
         /// If `key` is already present in the mapping, its value is replaced in
         /// place.
         ///
-        /// # Panics
-        ///
-        /// Panics if `index` is greater than the length of the mapping.
+        /// An `index` past the end of the mapping appends the value instead.
         ///
         /// # Examples
         ///
@@ -185,9 +183,7 @@ macro_rules! insert_number {
         /// If `key` is already present in the mapping, its value is replaced in
         /// place.
         ///
-        /// # Panics
-        ///
-        /// Panics if `index` is greater than the length of the mapping.
+        /// An `index` past the end of the mapping appends the value instead.
         ///
         /// # Examples
         ///
@@ -343,16 +339,10 @@ impl<'a> MappingMut<'a> {
         separator: Separator<'_>,
         value: Raw,
     ) -> Id {
-        let len = self.data.mapping(self.id).items.len();
-
-        assert!(
-            index <= len,
-            "insertion index (is {index}) should be <= len (is {len})"
-        );
-
-        if index == len {
+        // An index at or past the end appends.
+        let Some(at) = self.data.mapping(self.id).items.get(index).copied() else {
             return self.inner_insert(key, separator, value);
-        }
+        };
 
         let key = self.data.insert_str(key);
 
@@ -374,8 +364,9 @@ impl<'a> MappingMut<'a> {
         let key = raw::String::new(kind, key, key);
 
         let mapping = self.data.mapping(self.id);
-        let at = mapping.items[index];
-        let before = index.checked_sub(1).map(|i| mapping.items[i]);
+        let before = index
+            .checked_sub(1)
+            .and_then(|i| mapping.items.get(i).copied());
         let after = mapping.items.get(1).copied();
         let kind = mapping.kind.clone();
         let at_prefix = self.data.layout(at).prefix;
@@ -849,9 +840,7 @@ impl<'a> MappingMut<'a> {
     ///
     /// This allows for setting a custom [`Separator`].
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the mapping.
+    /// An `index` past the end of the mapping appends the value instead.
     ///
     /// # Examples
     ///
@@ -929,9 +918,7 @@ impl<'a> MappingMut<'a> {
     /// If `key` is already present in the mapping, its value is replaced in
     /// place.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the mapping.
+    /// An `index` past the end of the mapping appends the value instead.
     ///
     /// # Examples
     ///
@@ -1015,9 +1002,7 @@ impl<'a> MappingMut<'a> {
     /// If `key` is already present in the mapping, its value is replaced in
     /// place.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the mapping.
+    /// An `index` past the end of the mapping appends the value instead.
     ///
     /// # Examples
     ///
@@ -1185,9 +1170,7 @@ impl<'a> MappingMut<'a> {
     /// See [`MappingMut::insert_block`] for details on how the block is
     /// constructed.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the mapping.
+    /// An `index` past the end of the mapping appends the value instead.
     ///
     /// # Examples
     ///
@@ -1251,9 +1234,7 @@ impl<'a> MappingMut<'a> {
     /// If `key` is already present in the mapping, its value is replaced in
     /// place.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the mapping.
+    /// An `index` past the end of the mapping appends the value instead.
     ///
     /// # Examples
     ///
@@ -1335,9 +1316,7 @@ impl<'a> MappingMut<'a> {
     /// If `key` is already present in the mapping, its value is replaced in
     /// place.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the mapping.
+    /// An `index` past the end of the mapping appends the value instead.
     ///
     /// # Examples
     ///

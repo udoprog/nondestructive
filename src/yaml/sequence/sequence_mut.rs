@@ -166,9 +166,7 @@ macro_rules! push_float {
 
         #[doc = concat!("Insert the value as a ", $string, " at `index`, shifting later items.")]
         ///
-        /// # Panics
-        ///
-        /// Panics if `index` is greater than the length of the sequence.
+        /// An `index` past the end of the sequence appends the value instead.
         ///
         /// # Examples
         ///
@@ -246,9 +244,7 @@ macro_rules! push_number {
 
         #[doc = concat!("Insert the value as a ", $string, " at `index`, shifting later items.")]
         ///
-        /// # Panics
-        ///
-        /// Panics if `index` is greater than the length of the sequence.
+        /// An `index` past the end of the sequence appends the value instead.
         ///
         /// # Examples
         ///
@@ -357,19 +353,15 @@ impl<'a> SequenceMut<'a> {
     /// they precede.
     fn inner_insert(&mut self, index: usize, separator: Separator, value: Raw) -> Id {
         let sequence = self.data.sequence(self.id);
-        let len = sequence.items.len();
 
-        assert!(
-            index <= len,
-            "insertion index (is {index}) should be <= len (is {len})"
-        );
-
-        if index == len {
+        // An index at or past the end appends.
+        let Some(&at) = sequence.items.get(index) else {
             return self.inner_push(separator, value);
-        }
+        };
 
-        let at = sequence.items[index];
-        let before = index.checked_sub(1).map(|i| sequence.items[i]);
+        let before = index
+            .checked_sub(1)
+            .and_then(|i| sequence.items.get(i).copied());
         let after = sequence.items.get(1).copied();
         let kind = sequence.kind.clone();
         let at_prefix = self.data.layout(at).prefix;
@@ -725,9 +717,7 @@ impl<'a> SequenceMut<'a> {
     /// flow sequences, and comments stay with the item they precede. This
     /// allows for setting a custom [`Separator`].
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the sequence.
+    /// An `index` past the end of the sequence appends the value instead.
     ///
     /// # Examples
     ///
@@ -807,9 +797,7 @@ impl<'a> SequenceMut<'a> {
 
     /// Insert a string at `index`, shifting later items.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the sequence.
+    /// An `index` past the end of the sequence appends the value instead.
     ///
     /// # Examples
     ///
@@ -873,9 +861,7 @@ impl<'a> SequenceMut<'a> {
     /// Insert a string with a custom [`StringKind`] at `index`, shifting later
     /// items.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the sequence.
+    /// An `index` past the end of the sequence appends the value instead.
     ///
     /// # Examples
     ///
@@ -1043,9 +1029,7 @@ impl<'a> SequenceMut<'a> {
     ///
     /// The block is built as in [`SequenceMut::push_block`].
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the sequence.
+    /// An `index` past the end of the sequence appends the value instead.
     ///
     /// # Examples
     ///
@@ -1120,9 +1104,7 @@ impl<'a> SequenceMut<'a> {
 
     /// Insert a bool at `index`, shifting later items.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the sequence.
+    /// An `index` past the end of the sequence appends the value instead.
     ///
     /// # Examples
     ///
@@ -1181,9 +1163,7 @@ impl<'a> SequenceMut<'a> {
 
     /// Insert a null value of the given kind at `index`, shifting later items.
     ///
-    /// # Panics
-    ///
-    /// Panics if `index` is greater than the length of the sequence.
+    /// An `index` past the end of the sequence appends the value instead.
     ///
     /// # Examples
     ///

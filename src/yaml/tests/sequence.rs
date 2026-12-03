@@ -222,12 +222,22 @@ fn insert_flow_multiline() -> Result<()> {
     Ok(())
 }
 
+/// An index past the end appends instead of panicking.
 #[test]
-#[should_panic = "insertion index (is 2) should be <= len (is 1)"]
-fn insert_out_of_bounds() {
-    let mut doc = yaml::from_slice("[a]").unwrap();
-    let mut root = doc.as_mut().into_sequence_mut().unwrap();
-    root.insert_bool(2, true);
+fn insert_out_of_bounds() -> Result<()> {
+    for (input, expected) in [
+        ("[a]", "[a, true, ~]"),
+        ("- a\n", "- a\n- true\n- ~\n"),
+        ("[]", "[true, ~]"),
+    ] {
+        let mut doc = yaml::from_slice(input)?;
+        let mut root = doc.as_mut().into_sequence_mut().context("not a sequence")?;
+        root.insert_bool(2, true);
+        root.insert_null(usize::MAX, yaml::Null::Tilde);
+        assert_eq!(doc.to_string(), expected, "insert into {input:?}");
+    }
+
+    Ok(())
 }
 
 #[test]
