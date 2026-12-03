@@ -67,6 +67,21 @@ pub enum ErrorKind {
     /// assert_eq!(&INPUT[error.span()], "42\n");
     /// ```
     ExpectedEof,
+    /// Expected a document end (`...`) or start (`---`) marker before the next
+    /// document of a stream.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "--- [a]\nb\n";
+    ///
+    /// let error = yaml::stream_from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::ExpectedDocumentEnd);
+    /// assert_eq!(&INPUT[error.span()], "b\n");
+    /// ```
+    ExpectedDocumentEnd,
     /// Bad a sequence terminator.
     ///
     /// # Examples
@@ -186,6 +201,7 @@ impl fmt::Display for ErrorKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ErrorKind::ExpectedEof => write!(f, "expected end-of-file"),
+            ErrorKind::ExpectedDocumentEnd => write!(f, "expected document end"),
             ErrorKind::BadSequenceTerminator => write!(f, "bad sequence terminator"),
             ErrorKind::BadMappingSeparator => write!(f, "bad mapping separator"),
             ErrorKind::BadMappingTerminator => write!(f, "bad mapping terminator"),

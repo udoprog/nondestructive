@@ -6,7 +6,7 @@ use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::error::{Error, ErrorKind};
 use crate::yaml::number;
 use crate::yaml::raw::{self, Raw};
-use crate::yaml::Document;
+use crate::yaml::{Document, Stream};
 
 type Result<T, E = Error> = core::result::Result<T, E>;
 
@@ -105,6 +105,14 @@ struct LineProperties {
     prefix: StringId,
 }
 
+/// How a parsed document ended.
+struct DocumentEnd {
+    /// The document has an explicit start or any content.
+    present: bool,
+    /// The document was closed with `...`.
+    ended: bool,
+}
+
 /// Block scalar chomping.
 #[derive(Clone, Copy)]
 enum Chomp {
@@ -133,31 +141,93 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parses a single value, and returns its kind.
+    /// Parse a single document, which must span the whole input.
     pub(crate) fn parse(mut self) -> Result<Document> {
-        let prefix = self.start_of_document();
-
-        let (root, suffix) = self.value(&State::new(prefix).with_tabular())?;
-
-        let suffix = match suffix {
-            Some(suffix) => suffix,
-            None => self.ws(),
-        };
+        let (document, _) = self.document(0)?;
 
         if !self.is_eof() {
             return Err(Error::new(self.n..self.input.len(), ErrorKind::ExpectedEof));
         }
 
-        Ok(Document::from_parsed(suffix, root, self.data))
+        Ok(document)
     }
 
-    /// Process directives and the `---` document start marker.
+    /// Parse a stream of documents.
+    pub(crate) fn parse_stream(mut self) -> Result<Stream> {
+        let mut documents = Vec::new();
+        // Where the next document starts, including any text before it which
+        // forms no document of its own.
+        let mut start = 0;
+
+        while !self.is_eof() {
+            let before = self.n;
+            let (document, end) = self.document(start)?;
+
+            if end.present {
+                documents.push(document);
+                start = self.n;
+            }
+
+            if self.is_eof() {
+                break;
+            }
+
+            if self.n == before || (!end.ended && !self.at_document_marker(b'-')) {
+                return Err(Error::new(
+                    self.n..self.input.len(),
+                    ErrorKind::ExpectedDocumentEnd,
+                ));
+            }
+        }
+
+        let suffix = self.input.get(start..).unwrap_or_default().to_vec();
+        Ok(Stream::from_parsed(documents, suffix))
+    }
+
+    /// Parse the next document, whose prefix starts at `start`.
+    fn document(&mut self, start: usize) -> Result<(Document, DocumentEnd)> {
+        let (prefix, explicit) = self.start_of_document(start);
+
+        let (root, ws) = self.value(&State::new(prefix).with_tabular())?;
+
+        let mut suffix = ws.map(|ws| self.data.str(ws).to_vec()).unwrap_or_default();
+        let rest = self.n;
+        self.ws();
+
+        let mut ended = false;
+
+        while self.at_document_marker(b'.') {
+            self.bump(3);
+
+            // Only a comment may follow a document end marker on its line.
+            if !self.is_eol() {
+                self.skip_ws();
+                return Err(Error::new(
+                    self.n..self.input.len(),
+                    ErrorKind::ExpectedDocumentEnd,
+                ));
+            }
+
+            self.ws();
+            ended = true;
+        }
+
+        suffix.extend_from_slice(self.string(rest));
+        let suffix = self.data.insert_str(suffix);
+
+        let present = explicit || !matches!(self.data.raw(root), Raw::Null(raw::Null::Empty));
+        let document = Document::from_parsed(suffix, root, mem::take(&mut self.data));
+        Ok((document, DocumentEnd { present, ended }))
+    }
+
+    /// Process directives and the `---` document start marker, returning the
+    /// prefix of the root value from `start` and whether a marker was found.
     ///
     /// Everything up to the root value is kept verbatim as its prefix so that
     /// the header round-trips.
-    fn start_of_document(&mut self) -> StringId {
-        let start = self.n;
+    fn start_of_document(&mut self, start: usize) -> (StringId, bool) {
         self.ws();
+        let mut explicit = false;
 
         loop {
             match self.peek() {
@@ -165,9 +235,10 @@ impl<'a> Parser<'a> {
                     self.find(raw::NEWLINE);
                     self.ws();
                 }
-                [b'-', b'-', b'-'] => {
+                _ if self.at_document_marker(b'-') => {
                     self.bump(3);
                     self.ws();
+                    explicit = true;
                     break;
                 }
                 _ => {
@@ -176,7 +247,20 @@ impl<'a> Parser<'a> {
             }
         }
 
-        self.data.insert_str(self.string(start))
+        (self.data.insert_str(self.string(start)), explicit)
+    }
+
+    /// Test if the cursor is at a `---` (for `-`) or `...` (for `.`) marker
+    /// at the start of a line.
+    fn at_document_marker(&self, c: u8) -> bool {
+        let line_start =
+            self.n == 0 || self.input.get(self.n.wrapping_sub(1)) == Some(&raw::NEWLINE);
+        line_start && matches!(self.peek(), [a, b, d, ws!(EOF)] if a == c && b == c && d == c)
+    }
+
+    /// Test if the cursor is at any document marker at the start of a line.
+    fn at_any_document_marker(&self) -> bool {
+        self.at_document_marker(b'-') || self.at_document_marker(b'.')
     }
 
     /// Test if eof.
@@ -430,7 +514,7 @@ impl<'a> Parser<'a> {
         } else {
             match s.parent_indent {
                 Some(indent) => self.is_empty_after(ws, indent, s.sequence),
-                None => self.is_eof(),
+                None => self.is_eof() || self.at_any_document_marker(),
             }
         };
 
@@ -1100,7 +1184,7 @@ impl<'a> Parser<'a> {
             let ws = ws.unwrap_or_else(|| self.ws());
             previous_ws = Some(ws);
 
-            if self.indent() != indent {
+            if self.indent() != indent || self.at_any_document_marker() {
                 break;
             }
 
@@ -1339,7 +1423,7 @@ impl<'a> Parser<'a> {
         }
         .max(min);
 
-        while !self.is_eof() {
+        while !self.is_eof() && !self.at_any_document_marker() {
             let line = self.n;
 
             while self.n.wrapping_sub(line) < indent && matches!(self.peek1(), raw::SPACE | b'\t') {
@@ -1461,6 +1545,7 @@ impl<'a> Parser<'a> {
 
         let (raw, ws) = match self.peek() {
             [EOF, _] if !s.inline && self.is_eof() => (Raw::Null(raw::Null::Empty), None),
+            _ if !s.inline && self.at_any_document_marker() => (Raw::Null(raw::Null::Empty), None),
             [b'-', ws!(EOF)] if !s.inline => {
                 return self.sequence(s);
             }
@@ -1542,27 +1627,35 @@ impl<'a> Parser<'a> {
                         }
 
                         // Continuation lines indented deeper than the parent
-                        // extend the scalar; a comment ends it.
-                        if let Some(parent_indent) = s.parent_indent {
-                            loop {
-                                if self.peek1() != raw::NEWLINE {
-                                    break;
-                                }
-                                let saved = self.n;
+                        // extend the scalar; a comment or a document marker
+                        // ends it. At the root they may not hold a key, nor
+                        // continue an indicator such as an explicit key.
+                        let root = s.parent_indent.is_none();
+
+                        if root && self.is_indicator_at(start) {
+                            break 'default (self.plain(start), None);
+                        }
+
+                        loop {
+                            if self.peek1() != raw::NEWLINE {
+                                break;
+                            }
+                            let saved = self.n;
+                            self.bump(1);
+                            while matches!(self.peek1(), other_ws!()) {
                                 self.bump(1);
-                                while matches!(self.peek1(), other_ws!()) {
-                                    self.bump(1);
-                                }
-                                if self.is_eof()
-                                    || matches!(self.peek1(), raw::NEWLINE | b'#')
-                                    || self.indent() <= parent_indent
-                                {
-                                    self.n = saved;
-                                    break;
-                                }
-                                if self.plain_line_end() {
-                                    break;
-                                }
+                            }
+                            if self.is_eof()
+                                || matches!(self.peek1(), raw::NEWLINE | b'#')
+                                || s.parent_indent.is_some_and(|p| self.indent() <= p)
+                                || self.at_any_document_marker()
+                                || root && self.line_has_key()
+                            {
+                                self.n = saved;
+                                break;
+                            }
+                            if self.plain_line_end() {
+                                break;
                             }
                         }
                     }
@@ -1596,27 +1689,71 @@ impl<'a> Parser<'a> {
                         );
                     }
 
-                    (
-                        if string == b"~" {
-                            Raw::Null(raw::Null::Tilde)
-                        } else if raw::NULL.contains(&string) {
-                            Raw::Null(raw::Null::Keyword(self.data.insert_str(string)))
-                        } else if raw::TRUE.contains(&string) {
-                            Raw::Boolean(raw::Boolean::new(true, self.data.insert_str(string)))
-                        } else if raw::FALSE.contains(&string) {
-                            Raw::Boolean(raw::Boolean::new(false, self.data.insert_str(string)))
-                        } else {
-                            let string = self.data.insert_str(string);
-                            Raw::String(raw::String::new(raw::RawStringKind::Bare, string, string))
-                        },
-                        None,
-                    )
+                    (self.plain(start), None)
                 }
             }
         };
 
         let value = self.data.insert(raw, s.prefix, s.parent);
         Ok((value, ws))
+    }
+
+    /// Build a single-line plain scalar from `start` to the cursor, without
+    /// its trailing whitespace.
+    fn plain(&mut self, start: usize) -> Raw {
+        self.n = start.wrapping_add(trim_end(self.string(start)).len());
+        let string = self.string(start);
+
+        if string == b"~" {
+            Raw::Null(raw::Null::Tilde)
+        } else if raw::NULL.contains(&string) {
+            Raw::Null(raw::Null::Keyword(self.data.insert_str(string)))
+        } else if raw::TRUE.contains(&string) {
+            Raw::Boolean(raw::Boolean::new(true, self.data.insert_str(string)))
+        } else if raw::FALSE.contains(&string) {
+            Raw::Boolean(raw::Boolean::new(false, self.data.insert_str(string)))
+        } else {
+            let string = self.data.insert_str(string);
+            Raw::String(raw::String::new(raw::RawStringKind::Bare, string, string))
+        }
+    }
+
+    /// Test if the input at `at` is a `?` or `:` indicator, which cannot start
+    /// a plain scalar.
+    fn is_indicator_at(&self, at: usize) -> bool {
+        matches!(
+            self.input.get(at..at.saturating_add(2)).unwrap_or_default(),
+            [b'?' | b':'] | [b'?' | b':', ws!()]
+        )
+    }
+
+    /// Test if the line from the cursor holds an implicit key: a `:` followed
+    /// by whitespace or the end of input before any comment.
+    fn line_has_key(&self) -> bool {
+        let mut n = self.n;
+
+        while let Some(&b) = self.input.get(n) {
+            let next = n.wrapping_add(1);
+
+            match b {
+                raw::NEWLINE => return false,
+                b':' if matches!(self.input.get(next).copied().unwrap_or(EOF), ws!(EOF)) => {
+                    return true;
+                }
+                b'#' if matches!(
+                    self.input.get(n.wrapping_sub(1)),
+                    Some(&(raw::SPACE | b'\t'))
+                ) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+
+            n = next;
+        }
+
+        false
     }
 
     /// Parse the next key of a block mapping, or `None` at end of input or a

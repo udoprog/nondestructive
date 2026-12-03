@@ -1,8 +1,9 @@
 //! Support for non-destructive YAML editing.
 //!
-//! YAML is parsed with [`from_slice`], which returns a [`Document`]. Documents
-//! are serialized through their [`std::fmt::Display`] and
-//! [`Document::write_to`] implementations.
+//! YAML is parsed with [`from_slice`], which returns a [`Document`], or with
+//! [`stream_from_slice`] for a [`Stream`] of several documents. Both are
+//! serialized through their [`std::fmt::Display`] and `write_to`
+//! implementations.
 //!
 //! With `serde` support enabled, a [`Document`] can be deserialized through
 //! [`serde`] and a [`Value`] can be both serialized and deserialized.
@@ -22,14 +23,11 @@
 //! * Anchors (`&a`), aliases (`*a`) and tags (`!!str`, `!foo`) are not
 //!   supported. They are read as part of the plain scalar they precede, so
 //!   `a: &x 1` has the string value `"&x 1"` and `b: *x` the string `"*x"`.
-//! * Only one document is supported. A leading `---` and directives such as
-//!   `%YAML 1.2` are accepted, but a document end marker (`...`) is an error,
-//!   and so is a `---` after the root value.
+//! * [`from_slice`] reads a single document, so a second document is an
+//!   error. Use [`stream_from_slice`] for input with several. Directives such
+//!   as `%YAML 1.2` are kept verbatim but not interpreted.
 //! * Explicit `?` keys are not supported. They are an error in block
 //!   mappings, while in a flow mapping `{? a: 1}` has the key `"? a"`.
-//! * A plain scalar at the root must fit on a single line, so `one\ntwo` is
-//!   an error. Multi-line plain scalars work as mapping values and sequence
-//!   items.
 //! * Duplicate keys in a mapping are not rejected.
 //! * Plain keys in [Mappings][Mapping] can be anything on a single line, the
 //!   only requirement is that they are succeeded by a colon (`:`) followed by
@@ -99,6 +97,9 @@ pub use self::error::{Error, ErrorKind};
 
 mod document;
 pub use self::document::Document;
+
+mod stream;
+pub use self::stream::Stream;
 
 mod raw;
 
@@ -213,4 +214,36 @@ where
 {
     let parser = Parser::new(input.as_ref());
     parser.parse()
+}
+
+/// Parse a stream of YAML documents, separated by `---` and `...` markers.
+///
+/// # Errors
+///
+/// Errors in case the stream cannot be parsed as YAML.
+///
+/// # Examples
+///
+/// ```
+/// use nondestructive::yaml;
+///
+/// let input = "--- a\n--- b\n";
+/// let stream = yaml::stream_from_slice(input)?;
+///
+/// let values = stream
+///     .documents()
+///     .iter()
+///     .map(|d| d.as_ref().as_str())
+///     .collect::<Vec<_>>();
+///
+/// assert_eq!(values, [Some("a"), Some("b")]);
+/// assert_eq!(stream.to_string(), input);
+/// # Ok::<_, Box<dyn std::error::Error>>(())
+/// ```
+pub fn stream_from_slice<D>(input: D) -> Result<Stream, Error>
+where
+    D: AsRef<[u8]>,
+{
+    let parser = Parser::new(input.as_ref());
+    parser.parse_stream()
 }

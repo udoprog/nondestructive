@@ -231,24 +231,18 @@ fn insert_out_of_bounds() {
 }
 
 #[test]
-fn document_start_after_sequence_is_an_error() {
-    for input in ["- 1\n---\n- 2", "- 1\n---", "- 1\n--- \n", "- 1\n---\t- 2"] {
-        let err = yaml::from_slice(input).unwrap_err();
-        assert_eq!(*err.kind(), yaml::ErrorKind::ExpectedEof, "{input:?}");
-    }
-
-    // Same error as for a `---` after a mapping entry.
+fn document_start_after_root_is_an_error() {
     for input in [
+        "- 1\n---\n- 2",
+        "- 1\n---",
+        "- 1\n--- \n",
+        "- 1\n---\t- 2",
         "a:\n- 1\n---\n- 2",
         "a:\n  - 1\n---\n  - 2",
         "a: 1\n---\nb: 2",
     ] {
         let err = yaml::from_slice(input).unwrap_err();
-        assert_eq!(
-            *err.kind(),
-            yaml::ErrorKind::BadMappingSeparator,
-            "{input:?}"
-        );
+        assert_eq!(*err.kind(), yaml::ErrorKind::ExpectedEof, "{input:?}");
     }
 }
 

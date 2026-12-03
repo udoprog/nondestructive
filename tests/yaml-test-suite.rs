@@ -3,14 +3,15 @@
 //! [yaml-test-suite]: https://github.com/yaml/yaml-test-suite
 //!
 //! Each case directory holds `in.yaml` and optionally `in.json`, `out.yaml`
-//! and `error`. Per case the following checks run:
+//! and `error`. Every case is parsed as a stream of documents. Per case the
+//! following checks run:
 //!
 //! * `error`: the case has an `error` file but parsing succeeded.
 //! * `parse`: the case is valid YAML but parsing failed.
 //! * `panic`: parsing panicked (always a bug, error case or not).
 //! * `roundtrip`: `write_to` or `Display` does not reproduce `in.yaml` byte
 //!   for byte.
-//! * `json`: the parsed value does not match `in.json`.
+//! * `json`: the parsed documents do not match the values of `in.json`.
 //!
 //! Failures that are known are listed in
 //! `tests/yaml-test-suite/known-failures.txt` as `<case> <check>` lines. The
@@ -245,7 +246,7 @@ fn run_case(
         }
     };
 
-    let parsed = panic::catch_unwind(|| yaml::from_slice(&input));
+    let parsed = panic::catch_unwind(|| yaml::stream_from_slice(&input));
 
     let parsed = match parsed {
         Ok(parsed) => {
@@ -275,10 +276,10 @@ fn run_case(
         return Ok(());
     }
 
-    let doc = match parsed {
-        Ok(doc) => {
+    let stream = match parsed {
+        Ok(stream) => {
             record(Check::Parse, Ok(()));
-            doc
+            stream
         }
         Err(error) => {
             record(Check::Parse, Err(error.to_string()));
@@ -286,22 +287,22 @@ fn run_case(
         }
     };
 
-    record(Check::Roundtrip, check_roundtrip(&doc, &input));
+    record(Check::Roundtrip, check_roundtrip(&stream, &input));
 
     let json = dir.join("in.json");
 
     if json.is_file() {
         let json = fs::read(json)?;
-        record(Check::Json, check_json(&doc, &json));
+        record(Check::Json, check_json(&stream, &json));
     }
 
     Ok(())
 }
 
-fn check_roundtrip(doc: &yaml::Document, input: &[u8]) -> Result<(), String> {
+fn check_roundtrip(stream: &yaml::Stream, input: &[u8]) -> Result<(), String> {
     let mut written = Vec::new();
 
-    if let Err(error) = doc.write_to(&mut written) {
+    if let Err(error) = stream.write_to(&mut written) {
         return Err(format!("write_to failed: {error}"));
     }
 
@@ -313,7 +314,7 @@ fn check_roundtrip(doc: &yaml::Document, input: &[u8]) -> Result<(), String> {
         ));
     }
 
-    let displayed = doc.to_string();
+    let displayed = stream.to_string();
 
     if displayed.as_bytes() != input {
         return Err(format!(
@@ -326,30 +327,26 @@ fn check_roundtrip(doc: &yaml::Document, input: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_json(doc: &yaml::Document, json: &[u8]) -> Result<(), String> {
+fn check_json(stream: &yaml::Stream, json: &[u8]) -> Result<(), String> {
     let expected = serde_json::Deserializer::from_slice(json)
         .into_iter::<serde_json::Value>()
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("bad in.json: {e}"))?;
 
-    // The parser only knows single documents, so a stream of several is a
-    // known gap rather than something to compare.
-    let expected = match expected.as_slice() {
-        [] => serde_json::Value::Null,
-        [value] => value.clone(),
-        values => {
-            return Err(format!(
-                "in.json has {} documents, only one is supported",
-                values.len()
-            ))
-        }
-    };
+    let actual = stream
+        .documents()
+        .iter()
+        .map(|doc| to_json(&doc.as_ref(), 0))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let actual = to_json(&doc.as_ref(), 0)?;
+    let same =
+        actual.len() == expected.len() && actual.iter().zip(&expected).all(|(a, b)| json_eq(a, b));
 
-    if !json_eq(&actual, &expected) {
+    if !same {
+        let expected = serde_json::Value::Array(expected);
+        let actual = serde_json::Value::Array(actual);
         return Err(format!(
-            "value differs:\n expected: {expected}\n   actual: {actual}"
+            "documents differ:\n expected: {expected}\n   actual: {actual}"
         ));
     }
 
