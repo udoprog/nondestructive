@@ -15,6 +15,7 @@ mod sequence;
 mod serde;
 mod set_string;
 mod stream;
+mod strictness;
 mod unterminated;
 
 use alloc::string::ToString;

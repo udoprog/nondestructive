@@ -60,7 +60,8 @@ fn string_newlines() -> Result<()> {
         "
     );
 
-    let doc = yaml::from_slice(
+    // Only a comment may follow the header.
+    let error = yaml::from_slice(
         r"
         first: | foo
 
@@ -68,26 +69,10 @@ fn string_newlines() -> Result<()> {
           baz
         second: 2
         ",
-    )?;
+    )
+    .unwrap_err();
 
-    let root = doc.as_ref().as_mapping().context("missing root mapping")?;
-
-    assert_eq!(
-        root.get("first").and_then(|v| v.as_str()),
-        Some("foo\nbar\nbaz\n")
-    );
-    assert_eq!(root.get("second").and_then(|v| v.as_u32()), Some(2));
-
-    assert_eq!(
-        doc.to_string(),
-        r"
-        first: | foo
-
-          bar
-          baz
-        second: 2
-        ",
-    );
+    assert_eq!(*error.kind(), yaml::ErrorKind::BadBlockScalarHeader);
 
     Ok(())
 }
@@ -141,10 +126,14 @@ fn string_newlines_keep() -> Result<()> {
 
 #[test]
 fn string_spaces() -> Result<()> {
+    // Only a comment may follow the header.
+    let error = yaml::from_slice("first: > foo\n  bar\n").unwrap_err();
+    assert_eq!(*error.kind(), yaml::ErrorKind::BadBlockScalarHeader);
+
     let mut doc = yaml::from_slice(
         r"
-        first: > foo
-
+        first: > # comment
+          foo
           bar
           baz
         second: 2
@@ -167,8 +156,8 @@ fn string_spaces() -> Result<()> {
     assert_eq!(
         doc.to_string(),
         r"
-        first: > foo
-
+        first: > # comment
+          foo
           bar
           baz
         second: 2

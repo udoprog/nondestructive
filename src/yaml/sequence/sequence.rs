@@ -78,11 +78,8 @@ use crate::yaml::Value;
 /// let doc = yaml::from_slice("[]")?;
 /// assert_eq!(doc.to_string(), "[]");
 ///
-/// let doc = yaml::from_slice("[,]")?;
-/// let sequence = doc.as_ref().as_sequence().context("missing root sequence")?;
-/// assert!(!sequence.is_empty());
-/// assert_eq!(sequence.len(), 1);
-/// assert_eq!(doc.to_string(), "[,]");
+/// // An entry may not be empty.
+/// assert!(yaml::from_slice("[,]").is_err());
 ///
 /// let doc = yaml::from_slice(
 ///     r"

@@ -210,6 +210,172 @@ pub enum ErrorKind {
     /// assert_eq!(&INPUT[error.span()], "!e!");
     /// ```
     UndeclaredTagHandle,
+    /// A line is not indented enough for the node it continues, or a block
+    /// collection is indented with tabs. The span covers the offending
+    /// indentation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "key: \"a\n\tb\"\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::BadIndentation);
+    /// assert_eq!(&INPUT[error.span()], "\t");
+    /// ```
+    BadIndentation,
+    /// A block collection starts on the line of a mapping key, a node's
+    /// properties or a `---` marker, where only a scalar or a flow collection
+    /// may follow. The span covers the start of the collection.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "key: - a\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::UnexpectedBlockCollection);
+    /// assert_eq!(&INPUT[error.span()], "- a");
+    /// ```
+    UnexpectedBlockCollection,
+    /// An indicator appears where it may not start a node, such as an empty
+    /// entry in a flow sequence or a plain scalar starting with `,`. The span
+    /// covers the indicator.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "[a, , b]\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::UnexpectedIndicator);
+    /// assert_eq!(&INPUT[error.span()], ",");
+    /// ```
+    UnexpectedIndicator,
+    /// A comment is not separated by whitespace from the text before it.
+    /// The span covers the `#`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "key: \"value\"# comment\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::BadComment);
+    /// assert_eq!(&INPUT[error.span()], "#");
+    /// ```
+    BadComment,
+    /// The header of a block scalar is malformed: a bad indentation or
+    /// chomping indicator, or text after it. The span covers the header.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "key: |0\n  text\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::BadBlockScalarHeader);
+    /// assert_eq!(&INPUT[error.span()], "|0");
+    /// ```
+    BadBlockScalarHeader,
+    /// A `%YAML` directive is malformed or repeated. The span covers the
+    /// directive's line.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "%YAML 1.2 extra\n---\na\n";
+    ///
+    /// let error = yaml::stream_from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::BadDirective);
+    /// assert_eq!(&INPUT[error.span()], "%YAML 1.2 extra");
+    /// ```
+    BadDirective,
+    /// Directives are not followed by a `---` marker. The span covers the
+    /// directives.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "%YAML 1.2\n...\n";
+    ///
+    /// let error = yaml::stream_from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::ExpectedDocumentStart);
+    /// assert_eq!(&INPUT[error.span()], "%YAML 1.2\n");
+    /// ```
+    ExpectedDocumentStart,
+    /// A `---` or `...` marker appears inside a quoted scalar or a flow
+    /// collection. The span covers the marker.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "key: [a,\n---\n]\n";
+    ///
+    /// let error = yaml::stream_from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::UnexpectedDocumentMarker);
+    /// assert_eq!(&INPUT[error.span()], "---");
+    /// ```
+    UnexpectedDocumentMarker,
+    /// A node has two anchors or two tags. The span covers the second one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "key: &a\n  &b value\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::DuplicateProperty);
+    /// assert_eq!(&INPUT[error.span()], "&b");
+    /// ```
+    DuplicateProperty,
+    /// An alias has an anchor or a tag, which it may not have. The span covers
+    /// the alias.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "key: &a *b\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::AliasWithProperties);
+    /// assert_eq!(&INPUT[error.span()], "*b");
+    /// ```
+    AliasWithProperties,
+    /// An implicit key spans several lines. The span covers the key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// const INPUT: &str = "\"a\nb\": c\n";
+    ///
+    /// let error = yaml::from_slice(INPUT).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::MultilineImplicitKey);
+    /// assert_eq!(&INPUT[error.span()], "\"a\nb\"");
+    /// ```
+    MultilineImplicitKey,
 }
 
 impl fmt::Display for ErrorKind {
@@ -225,6 +391,17 @@ impl fmt::Display for ErrorKind {
             ErrorKind::BadUnicodeEscape => write!(f, "bad unicode escape"),
             ErrorKind::UnterminatedString => write!(f, "unterminated string"),
             ErrorKind::UndeclaredTagHandle => write!(f, "undeclared tag handle"),
+            ErrorKind::BadIndentation => write!(f, "bad indentation"),
+            ErrorKind::UnexpectedBlockCollection => write!(f, "unexpected block collection"),
+            ErrorKind::UnexpectedIndicator => write!(f, "unexpected indicator"),
+            ErrorKind::BadComment => write!(f, "comment not preceded by whitespace"),
+            ErrorKind::BadBlockScalarHeader => write!(f, "bad block scalar header"),
+            ErrorKind::BadDirective => write!(f, "bad directive"),
+            ErrorKind::ExpectedDocumentStart => write!(f, "expected document start"),
+            ErrorKind::UnexpectedDocumentMarker => write!(f, "unexpected document marker"),
+            ErrorKind::DuplicateProperty => write!(f, "duplicate node property"),
+            ErrorKind::AliasWithProperties => write!(f, "alias with properties"),
+            ErrorKind::MultilineImplicitKey => write!(f, "multi-line implicit key"),
         }
     }
 }

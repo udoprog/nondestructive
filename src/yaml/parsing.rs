@@ -33,6 +33,7 @@ macro_rules! ws_or_flow {
 }
 
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 struct State {
     prefix: StringId,
     parent: Option<Id>,
@@ -41,6 +42,9 @@ struct State {
     parent_indent: Option<usize>,
     /// The value is an item of a block sequence.
     sequence: bool,
+    /// The value follows a `-`, `?` or explicit `:` indicator on its line, so
+    /// it may be a compact block collection.
+    compact: bool,
 }
 
 impl State {
@@ -53,6 +57,7 @@ impl State {
             tabular: false,
             parent_indent: None,
             sequence: false,
+            compact: false,
         }
     }
 
@@ -92,6 +97,14 @@ impl State {
     fn with_sequence(self) -> Self {
         Self {
             sequence: true,
+            ..self
+        }
+    }
+
+    #[inline]
+    fn with_compact(self) -> Self {
+        Self {
+            compact: true,
             ..self
         }
     }
@@ -217,7 +230,7 @@ impl<'a> Parser<'a> {
 
     /// Parse the next document, whose prefix starts at `start`.
     fn document(&mut self, start: usize) -> Result<(Document, DocumentEnd)> {
-        let (prefix, explicit) = self.start_of_document(start);
+        let (prefix, explicit) = self.start_of_document(start)?;
 
         let (root, ws) = self.value(&State::new(prefix).with_tabular())?;
 
@@ -255,26 +268,43 @@ impl<'a> Parser<'a> {
     /// prefix of the root value from `start` and whether a marker was found.
     ///
     /// Everything up to the root value is kept verbatim as its prefix so that
-    /// the header round-trips.
-    fn start_of_document(&mut self, start: usize) -> (StringId, bool) {
+    /// the header round-trips. Directives must be followed by `---`.
+    fn start_of_document(&mut self, start: usize) -> Result<(StringId, bool)> {
         self.ws();
         let mut explicit = false;
+        let mut directives = None;
+        let mut version = false;
         self.handles.clear();
 
         loop {
             match self.peek() {
                 [b'%', _, _] => {
                     let line = self.n;
+                    directives.get_or_insert(line);
                     self.find(raw::NEWLINE);
 
-                    if let [b"%TAG", handle, ..] = self
+                    let parts = self
                         .string(line)
                         .split(|&b| matches!(b, other_ws!()))
                         .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .as_slice()
-                    {
-                        self.handles.push(handle);
+                        .collect::<Vec<_>>();
+
+                    match parts.as_slice() {
+                        [b"%TAG", handle, ..] => {
+                            self.handles.push(handle);
+                        }
+                        [b"%YAML", rest @ ..] => {
+                            let valid = match rest {
+                                [version] | [version, [b'#', ..], ..] => is_version(version),
+                                _ => false,
+                            };
+
+                            if !valid || mem::replace(&mut version, true) {
+                                let end = line.wrapping_add(trim_end(self.string(line)).len());
+                                return Err(Error::new(line..end, ErrorKind::BadDirective));
+                            }
+                        }
+                        _ => {}
                     }
 
                     self.ws();
@@ -286,12 +316,16 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 _ => {
+                    if let Some(line) = directives {
+                        return Err(Error::new(line..self.n, ErrorKind::ExpectedDocumentStart));
+                    }
+
                     break;
                 }
             }
         }
 
-        (self.data.insert_str(self.string(start)), explicit)
+        Ok((self.data.insert_str(self.string(start)), explicit))
     }
 
     /// Test if the cursor is at a `---` (for `-`) or `...` (for `.`) marker
@@ -308,6 +342,147 @@ impl<'a> Parser<'a> {
     /// Test if the cursor is at any document marker at the start of a line.
     fn at_any_document_marker(&self) -> bool {
         self.at_document_marker(b'-') || self.at_document_marker(b'.')
+    }
+
+    /// The position where the line holding `at` starts.
+    fn line_start_of(&self, at: usize) -> usize {
+        let before = self.input.get(..at).unwrap_or_default();
+        memchr::memrchr(raw::NEWLINE, before).map_or(0, |n| n.wrapping_add(1))
+    }
+
+    /// Check that a block collection starting at `start` begins its line,
+    /// indented by spaces, or follows a `-`, `?` or explicit `:` indicator
+    /// when `s` allows a compact collection.
+    fn check_block_start(&self, s: &State, start: usize) -> Result<()> {
+        let line = self.line_start_of(start);
+        let before = self.input.get(line..start).unwrap_or_default();
+
+        if before.iter().all(|&b| b == raw::SPACE) {
+            return Ok(());
+        }
+
+        if before.iter().all(|&b| matches!(b, raw::SPACE | b'\t')) {
+            return Err(Error::new(line..start, ErrorKind::BadIndentation));
+        }
+
+        if s.compact && matches!(trim_end(before).last(), Some(b'-' | b'?' | b':')) {
+            return Ok(());
+        }
+
+        let rest = self.input.get(start..).unwrap_or_default();
+        let len = memchr::memchr(raw::NEWLINE, rest).unwrap_or(rest.len());
+        let end = start.wrapping_add(trim_end(rest.get(..len).unwrap_or_default()).len());
+        Err(Error::new(start..end, ErrorKind::UnexpectedBlockCollection))
+    }
+
+    /// Check that the next entry of a block collection, at the cursor, is
+    /// indented by spaces only.
+    fn check_entry_indent(&self) -> Result<()> {
+        let line = self.line_start_of(self.n);
+        let before = self.input.get(line..self.n).unwrap_or_default();
+
+        if memchr::memchr(b'\t', before).is_some() {
+            return Err(Error::new(line..self.n, ErrorKind::BadIndentation));
+        }
+
+        Ok(())
+    }
+
+    /// Check the continuation lines of a quoted scalar or flow collection in
+    /// block context written from `start` to `end`: they may hold no
+    /// document marker and must be indented deeper than `parent_indent`.
+    fn check_flow_lines(
+        &self,
+        start: usize,
+        end: usize,
+        parent_indent: Option<usize>,
+    ) -> Result<()> {
+        let text = self.input.get(start..end).unwrap_or_default();
+        let mut at = start;
+
+        for (n, line) in text.split(|&b| b == raw::NEWLINE).enumerate() {
+            let line_start = at;
+            at = at.wrapping_add(line.len()).wrapping_add(1);
+
+            if n == 0 {
+                continue;
+            }
+
+            if matches!(line, [b'-', b'-', b'-', ..] | [b'.', b'.', b'.', ..])
+                && matches!(line.get(3).copied().unwrap_or(EOF), ws!(EOF))
+            {
+                return Err(Error::new(
+                    line_start..line_start.wrapping_add(3),
+                    ErrorKind::UnexpectedDocumentMarker,
+                ));
+            }
+
+            let spaces = line.iter().take_while(|&&b| b == raw::SPACE).count();
+            let ws = line
+                .iter()
+                .take_while(|&&b| matches!(b, other_ws!()))
+                .count();
+
+            if ws == line.len() {
+                continue;
+            }
+
+            if parent_indent.is_some_and(|p| spaces <= p) {
+                return Err(Error::new(
+                    line_start..line_start.wrapping_add(ws),
+                    ErrorKind::BadIndentation,
+                ));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Check that no comment directly follows the token before the cursor.
+    fn check_comment(&self) -> Result<()> {
+        if self.peek1() == b'#' {
+            return Err(Error::new(
+                self.n..self.n.wrapping_add(1),
+                ErrorKind::BadComment,
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Check that the node properties from `start` to `end` hold at most one
+    /// anchor and one tag.
+    fn check_duplicate_properties(&self, start: usize, end: usize) -> Result<()> {
+        let mut anchor = false;
+        let mut tag = false;
+        let mut n = start;
+
+        while n < end {
+            let rest = self.input.get(n..end).unwrap_or_default();
+
+            match rest.first() {
+                Some(b'#') => {
+                    let len = memchr::memchr(raw::NEWLINE, rest).unwrap_or(rest.len());
+                    n = n.wrapping_add(len);
+                }
+                Some(&b @ (b'&' | b'!')) => {
+                    let len = rest.iter().take_while(|&&b| !matches!(b, ws!())).count();
+                    let seen = if b == b'&' { &mut anchor } else { &mut tag };
+
+                    if mem::replace(seen, true) {
+                        return Err(Error::new(
+                            n..n.wrapping_add(len),
+                            ErrorKind::DuplicateProperty,
+                        ));
+                    }
+
+                    n = n.wrapping_add(len);
+                }
+                _ => n = n.wrapping_add(1),
+            }
+        }
+
+        Ok(())
     }
 
     /// Test if eof.
@@ -582,6 +757,8 @@ impl<'a> Parser<'a> {
         key: &raw::String,
         props: Option<&LineProperties>,
     ) -> Result<(Id, Option<StringId>)> {
+        self.check_block_start(s, props.map_or(start, |p| p.start))?;
+
         if let Some(props) = props {
             let key = self.implicit_key(Some(props.start), start, key);
             let s = State {
@@ -616,7 +793,12 @@ impl<'a> Parser<'a> {
                 .insert(Raw::Null(raw::Null::Empty), separator, None);
             (node, Some(prefix))
         } else {
-            self.value(&State::new(prefix).with_tabular().with_parent_indent(indent))?
+            self.value(
+                &State::new(prefix)
+                    .with_tabular()
+                    .with_parent_indent(indent)
+                    .with_compact(),
+            )?
         };
 
         let ws = ws.unwrap_or_else(|| self.ws());
@@ -680,6 +862,7 @@ impl<'a> Parser<'a> {
         s: &State,
     ) -> Result<Result<(State, Option<LineProperties>), Empty>> {
         let start = self.span_back(s.prefix);
+        let first = self.n;
         let mut end = None;
         let mut line = None;
 
@@ -712,6 +895,30 @@ impl<'a> Parser<'a> {
         let Some(end) = end else {
             return Ok(Ok((*s, None)));
         };
+
+        // Properties on the line of an implicit key belong to the key, those
+        // on lines before it to the mapping.
+        let key = !s.inline && self.line_has_key();
+
+        match line {
+            Some(begin) if key => {
+                self.check_duplicate_properties(first, begin)?;
+                self.check_duplicate_properties(begin, end)?;
+            }
+            _ => self.check_duplicate_properties(first, end)?,
+        }
+
+        if self.peek1() == b'*' && (s.inline || line.is_some() || !key) {
+            let rest = self.input.get(self.n..).unwrap_or_default();
+            let len = rest
+                .iter()
+                .take_while(|&&b| !matches!(b, ws_or_flow!()))
+                .count();
+            return Err(Error::new(
+                self.n..self.n.wrapping_add(len),
+                ErrorKind::AliasWithProperties,
+            ));
+        }
 
         let ws = self.input.get(end..self.n).unwrap_or_default();
 
@@ -1126,6 +1333,13 @@ impl<'a> Parser<'a> {
         let mut item_prefix = self.ws();
 
         while !matches!(self.peek1(), b']' | EOF) {
+            if self.peek1() == b',' {
+                return Err(Error::new(
+                    self.n..self.n.wrapping_add(1),
+                    ErrorKind::UnexpectedIndicator,
+                ));
+            }
+
             let item_id = self.placeholder(item_prefix, Some(id));
             let value_prefix = self.ws();
             let (value, next_prefix) = self.flow_sequence_entry(value_prefix, item_id)?;
@@ -1155,6 +1369,7 @@ impl<'a> Parser<'a> {
             }
 
             self.bump(1);
+            self.check_comment()?;
             item_prefix = self.ws();
         }
 
@@ -1246,6 +1461,7 @@ impl<'a> Parser<'a> {
             }
 
             self.bump(1);
+            self.check_comment()?;
             start = self.n;
             item_prefix = self.ws();
         }
@@ -1288,6 +1504,12 @@ impl<'a> Parser<'a> {
 
             let value_prefix = self.ws();
 
+            // A block collection may not be indented by a tab.
+            if self.tab_before_collection(value_prefix) {
+                let start = self.span_back(value_prefix);
+                return Err(Error::new(start..self.n, ErrorKind::BadIndentation));
+            }
+
             let (value, ws) = if self.is_empty_value(value_prefix, indent, true) {
                 self.empty_value(value_prefix, item_id)
             } else {
@@ -1296,7 +1518,8 @@ impl<'a> Parser<'a> {
                         .with_parent(item_id)
                         .with_tabular()
                         .with_parent_indent(indent)
-                        .with_sequence(),
+                        .with_sequence()
+                        .with_compact(),
                 )?
             };
 
@@ -1315,6 +1538,8 @@ impl<'a> Parser<'a> {
             if self.indent() != indent || !matches!(self.peek(), [b'-', ws!(EOF)]) {
                 break;
             }
+
+            self.check_entry_indent()?;
         }
 
         self.data.replace(
@@ -1390,12 +1615,12 @@ impl<'a> Parser<'a> {
                 if self.is_empty_value(value_prefix, indent, false) {
                     self.empty_value(value_prefix, item_id)
                 } else {
-                    self.value(
-                        &State::new(value_prefix)
-                            .with_parent(item_id)
-                            .with_tabular()
-                            .with_parent_indent(indent),
-                    )?
+                    let s = State::new(value_prefix)
+                        .with_parent(item_id)
+                        .with_tabular()
+                        .with_parent_indent(indent);
+                    let s = if key.explicit { s.with_compact() } else { s };
+                    self.value(&s)?
                 }
             };
 
@@ -1418,6 +1643,7 @@ impl<'a> Parser<'a> {
                 break;
             }
 
+            self.check_entry_indent()?;
             start = self.n;
             current_key = self.next_mapping_key(indent)?;
         }
@@ -1521,8 +1747,9 @@ impl<'a> Parser<'a> {
     /// Treat a just-read quoted string which started at `start` as a key if
     /// it is followed by `:`, optionally after spaces.
     ///
-    /// Otherwise the cursor is left after the closing quote.
-    fn quoted_key(&mut self, start: usize, string: &raw::String) -> Option<raw::String> {
+    /// Otherwise the cursor is left after the closing quote. An implicit key
+    /// may not span lines.
+    fn quoted_key(&mut self, start: usize, string: &raw::String) -> Result<Option<raw::String>> {
         let end = self.n;
 
         while matches!(self.peek1(), other_ws!()) {
@@ -1531,19 +1758,23 @@ impl<'a> Parser<'a> {
 
         if self.peek1() != b':' {
             self.n = end;
-            return None;
+            return Ok(None);
+        }
+
+        if self.string(start).contains(&raw::NEWLINE) {
+            return Err(Error::new(start..end, ErrorKind::MultilineImplicitKey));
         }
 
         if self.n == end {
-            return Some(string.clone());
+            return Ok(Some(string.clone()));
         }
 
         let original = self.data.insert_str(self.string(start));
-        Some(raw::String::new(
+        Ok(Some(raw::String::new(
             raw::RawStringKind::Original,
             string.id,
             original,
-        ))
+        )))
     }
 
     /// Parse an entry of a flow sequence, which is either a value or an
@@ -1904,10 +2135,9 @@ impl<'a> Parser<'a> {
 
     /// Process a block scalar starting at its `|` or `>` indicator.
     ///
-    /// Content lines must be indented deeper than `parent_indent`. As an
-    /// extension, text after the header is taken as the first line, joined to
-    /// the body by a single line break (or space when folded).
-    fn block(&mut self, parent_indent: Option<usize>) -> (Raw, Option<StringId>) {
+    /// Content lines must be indented deeper than `parent_indent`. Only a
+    /// comment may follow the header on its line.
+    fn block(&mut self, parent_indent: Option<usize>) -> Result<(Raw, Option<StringId>)> {
         let start = self.n;
         let folded = self.peek1() == b'>';
         self.bump(1);
@@ -1929,35 +2159,33 @@ impl<'a> Parser<'a> {
         let chomp = chomp.unwrap_or(Chomp::Clip);
         let prefix = self.data.insert_str(self.string(start));
 
+        let header = start;
         let start = self.n;
-        let mut end = start;
+        let end = start;
         // Pending line breaks since the last content line.
         let mut breaks = 0usize;
         // Whether the last content line was more indented, if there was one.
         let mut spaced = None;
-        let mut header = false;
 
         while matches!(self.peek1(), other_ws!()) {
             self.bump(1);
         }
 
         match self.peek1() {
-            b'#' => self.find(raw::NEWLINE),
+            b'#' if self.n > start => self.find(raw::NEWLINE),
             raw::NEWLINE | EOF => {}
             _ => {
-                let s = self.n;
                 self.find(raw::NEWLINE);
-                self.scratch.extend_from_slice(trim(self.string(s)));
-                end = self.n;
-                header = true;
-                spaced = Some(false);
+                let end = header.wrapping_add(trim_end(self.string(header)).len());
+                return Err(Error::new(header..end, ErrorKind::BadBlockScalarHeader));
             }
         }
 
         if self.peek1() == raw::NEWLINE {
             self.bump(1);
-            breaks = usize::from(header);
         }
+
+        let mut end = end;
 
         let min = parent_indent.map_or(0, |p| p.wrapping_add(1));
 
@@ -1970,9 +2198,14 @@ impl<'a> Parser<'a> {
         } else {
             let indent = self.detect_block_indent(false);
 
+            if let Some(at) = self.leading_empty_too_deep(min) {
+                return Err(Error::new(at..at, ErrorKind::BadIndentation));
+            }
+
             if indent < min {
                 let with_tabs = self.detect_block_indent(true);
-                tabs = with_tabs >= min;
+                // Only a content line indented by tabs enables them.
+                tabs = with_tabs >= min && self.first_content_indent() >= min;
                 if tabs {
                     with_tabs
                 } else {
@@ -2004,6 +2237,11 @@ impl<'a> Parser<'a> {
                     break;
                 }
 
+                // An empty line is indented by spaces only.
+                if !tabs && memchr::memchr(b'\t', text).is_some() {
+                    return Err(Error::new(line..self.n, ErrorKind::BadIndentation));
+                }
+
                 // A final line without a line break still ends in one.
                 if self.peek1() == raw::NEWLINE || self.n > line {
                     self.bump(1);
@@ -2016,10 +2254,6 @@ impl<'a> Parser<'a> {
             let is_spaced = matches!(text.first(), Some(b' ' | b'\t'));
 
             match spaced {
-                Some(_) if mem::take(&mut header) => {
-                    self.scratch
-                        .push(if folded { raw::SPACE } else { raw::NEWLINE });
-                }
                 Some(false) if folded && !is_spaced => {
                     if breaks == 1 {
                         self.scratch.push(raw::SPACE);
@@ -2065,10 +2299,52 @@ impl<'a> Parser<'a> {
         let ws = self.ws();
 
         let kind = raw::RawStringKind::Multiline { prefix };
-        (
+        Ok((
             Raw::String(raw::String::new(kind, string, original)),
             Some(ws),
-        )
+        ))
+    }
+
+    /// The indentation, in spaces and tabs, of the first line from the cursor
+    /// which is not empty.
+    fn first_content_indent(&self) -> usize {
+        self.input
+            .get(self.n..)
+            .unwrap_or_default()
+            .split(|&b| b == raw::NEWLINE)
+            .find(|line| !line.iter().all(|&b| matches!(b, other_ws!())))
+            .map_or(0, |line| {
+                line.iter()
+                    .take_while(|&&b| matches!(b, raw::SPACE | b'\t'))
+                    .count()
+            })
+    }
+
+    /// Find the first content line of a block scalar from the cursor, at
+    /// least `min` deep, if an empty line before it has more spaces than it
+    /// does, which is an error.
+    fn leading_empty_too_deep(&self, min: usize) -> Option<usize> {
+        let mut max = 0;
+        let mut at = self.n;
+
+        for line in self
+            .input
+            .get(self.n..)
+            .unwrap_or_default()
+            .split(|&b| b == raw::NEWLINE)
+        {
+            let spaces = line.iter().take_while(|&&b| b == raw::SPACE).count();
+            let rest = line.get(spaces..).unwrap_or_default();
+
+            if !rest.iter().all(|&b| matches!(b, other_ws!())) {
+                return (spaces >= min && max > spaces).then_some(at);
+            }
+
+            max = max.max(spaces);
+            at = at.wrapping_add(line.len()).wrapping_add(1);
+        }
+
+        None
     }
 
     /// Detect the content indentation of a block scalar from the line at the
@@ -2113,10 +2389,12 @@ impl<'a> Parser<'a> {
             [EOF, _] if !s.inline && self.is_eof() => (Raw::Null(raw::Null::Empty), None),
             _ if !s.inline && self.at_any_document_marker() => (Raw::Null(raw::Null::Empty), None),
             [b'-', ws!(EOF)] if !s.inline => {
+                self.check_block_start(s, self.n)?;
                 return self.sequence(s);
             }
             [b'?', ws!(EOF)] if !s.inline => {
                 let start = self.n;
+                self.check_block_start(s, start)?;
                 return self.mapping_or_nul(s, start, None);
             }
             [b'"', _] => {
@@ -2124,11 +2402,14 @@ impl<'a> Parser<'a> {
                 let string = self.double_quoted()?;
 
                 if !s.inline {
-                    if let Some(key) = self.quoted_key(start, &string) {
+                    if let Some(key) = self.quoted_key(start, &string)? {
                         return self.block_mapping(s, start, &key, props);
                     }
+
+                    self.check_flow_lines(start, self.n, s.parent_indent)?;
                 }
 
+                self.check_comment()?;
                 (Raw::String(string), None)
             }
             [b'\'', _] => {
@@ -2136,11 +2417,14 @@ impl<'a> Parser<'a> {
                 let string = self.single_quoted()?;
 
                 if !s.inline {
-                    if let Some(key) = self.quoted_key(start, &string) {
+                    if let Some(key) = self.quoted_key(start, &string)? {
                         return self.block_mapping(s, start, &key, props);
                     }
+
+                    self.check_flow_lines(start, self.n, s.parent_indent)?;
                 }
 
+                self.check_comment()?;
                 (Raw::String(string), None)
             }
             [b'*', _] => {
@@ -2178,13 +2462,34 @@ impl<'a> Parser<'a> {
                     }
                 }
 
-                if self.peek1() == b'[' {
-                    return Ok((self.inline_sequence(s)?, None));
+                let id = if self.peek1() == b'[' {
+                    self.inline_sequence(s)?
+                } else {
+                    self.inline_mapping(s)?
+                };
+
+                if !s.inline {
+                    self.check_flow_lines(start, self.n, s.parent_indent)?;
                 }
 
-                return Ok((self.inline_mapping(s)?, None));
+                self.check_comment()?;
+                return Ok((id, None));
             }
-            [b'>' | b'|', _] => self.block(s.parent_indent),
+            [b'>' | b'|', _] => self.block(s.parent_indent)?,
+            // A plain scalar may not start with a flow indicator, nor with a
+            // `-` followed by a separator.
+            [b',' | b']' | b'}', _] if !s.inline => {
+                return Err(Error::new(
+                    self.n..self.n.wrapping_add(1),
+                    ErrorKind::UnexpectedIndicator,
+                ));
+            }
+            [b'-', ws_or_flow!()] if s.inline => {
+                return Err(Error::new(
+                    self.n..self.n.wrapping_add(1),
+                    ErrorKind::UnexpectedIndicator,
+                ));
+            }
             // A directive must follow a document end marker.
             [b'%', _] if !s.inline && self.at_line_start() => {
                 return Err(Error::new(
@@ -2217,9 +2522,9 @@ impl<'a> Parser<'a> {
                         }
 
                         // Continuation lines indented deeper than the parent
-                        // extend the scalar; a comment or a document marker
-                        // ends it. At the root they may not hold a key, nor
-                        // continue an indicator such as an explicit key.
+                        // extend the scalar; a comment, a document marker or
+                        // a line holding a key ends it. At the root they may
+                        // not continue an indicator such as an explicit key.
                         let root = s.parent_indent.is_none();
 
                         if root && self.is_indicator_at(start) {
@@ -2240,7 +2545,7 @@ impl<'a> Parser<'a> {
                                 || self.peek1() == b'#'
                                 || s.parent_indent.is_some_and(|p| self.indent() <= p)
                                 || self.at_any_document_marker()
-                                || root && self.line_has_key()
+                                || self.line_has_key()
                             {
                                 self.n = saved;
                                 break;
@@ -2344,9 +2649,20 @@ impl<'a> Parser<'a> {
 
         let props = self.n;
 
-        if self.line_properties()?.is_some() {
+        if let Some(end) = self.line_properties()? {
+            self.check_duplicate_properties(props, end)?;
+
             while matches!(self.peek1(), raw::SPACE | b'\t') {
                 self.bump(1);
+            }
+
+            if self.peek1() == b'*' {
+                let rest = self.input.get(self.n..).unwrap_or_default();
+                let len = rest.iter().take_while(|&&b| !matches!(b, ws!())).count();
+                return Err(Error::new(
+                    self.n..self.n.wrapping_add(len),
+                    ErrorKind::AliasWithProperties,
+                ));
             }
         }
 
@@ -2357,11 +2673,11 @@ impl<'a> Parser<'a> {
             [b'[' | b'{', _] => self.block_collection_key(start),
             [b'"', _] => {
                 let string = self.double_quoted()?;
-                self.quoted_key(start, &string)
+                self.quoted_key(start, &string)?
             }
             [b'\'', _] => {
                 let string = self.single_quoted()?;
-                self.quoted_key(start, &string)
+                self.quoted_key(start, &string)?
             }
             _ => self.key_or_eol(start),
         };
@@ -2374,6 +2690,19 @@ impl<'a> Parser<'a> {
         let end = start.wrapping_add(trim_end(self.string(start)).len());
         Err(Error::new(start..end, ErrorKind::BadMappingSeparator))
     }
+}
+
+/// Test if `version` is a `%YAML` directive's version, such as `1.2`.
+fn is_version(version: &[u8]) -> bool {
+    let mut parts = version.split(|&b| b == b'.');
+
+    let mut number = || {
+        parts
+            .next()
+            .is_some_and(|p| !p.is_empty() && p.iter().all(u8::is_ascii_digit))
+    };
+
+    number() && number() && parts.next().is_none()
 }
 
 /// Trim ascii whitespace.
