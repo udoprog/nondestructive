@@ -16,6 +16,19 @@ pub enum AnyMut<'a> {
 
 impl AnyMut<'_> {
     /// Get the opaque [`Id`] of the value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = [1]")?;
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let id = root.get("a").context("missing a")?.id();
+    /// assert_eq!(doc.value_mut(id).into_any_mut().id(), id);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[must_use]
     pub fn id(&self) -> Id {
         match self {
