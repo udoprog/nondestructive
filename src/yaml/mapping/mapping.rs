@@ -279,7 +279,7 @@ impl<'a> Mapping<'a> {
         Iter::new(self.data, &self.data.mapping(self.id).items)
     }
 
-    /// Iterate over the entries of the mapping, with each key as a [`Key`]
+    /// Iterate over the entries of the mapping, with each key as a [`Key`][crate::yaml::mapping::Key]
     /// which gives access to it as a value.
     ///
     /// # Examples
