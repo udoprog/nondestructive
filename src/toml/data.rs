@@ -119,7 +119,15 @@ pub(crate) enum TableKind {
     /// A table without a header of its own, defined by dotted keys or by
     /// the header of a sub-table. Its keys are written as `path.key` in the
     /// section of `section`, a table which is not dotted.
-    Dotted { section: Id, path: Vec<Box<str>> },
+    ///
+    /// An `implicit` table is only written through the headers of its
+    /// sub-tables, like `a` in a document with `[a.b]` but no `[a]`. It
+    /// gets a header of its own once a key is inserted into it.
+    Dotted {
+        section: Id,
+        path: Vec<Box<str>>,
+        implicit: bool,
+    },
 }
 
 #[derive(Debug, Clone)]

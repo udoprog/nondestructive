@@ -306,6 +306,65 @@ impl<'a> TableMut<'a> {
         self.data.remove_key(self.id, key.as_ref())
     }
 
+    /// Rename the key `from` to `to`, returning whether it was renamed.
+    ///
+    /// The entry keeps its position among the table's keys, its value and
+    /// the formatting and comments around it. Only the key's segment is
+    /// rewritten wherever it is written: in its key-value line, in dotted
+    /// keys, inside an inline table, and in the `[header]` of the table and
+    /// of its sub-tables and arrays of tables.
+    ///
+    /// Renaming onto a key which is already present is refused: nothing is
+    /// changed and `false` is returned, as it is when `from` is missing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice(
+    ///     r#"
+    /// ## Before a.
+    /// [repo."~/a"] # Trailing.
+    /// url = "a"
+    ///
+    /// [repo."~/a".env]
+    /// x = 1
+    ///
+    /// [repo."~/c"]
+    /// "#,
+    /// )?;
+    ///
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut repo = root.get_into_mut("repo").and_then(|v| v.into_table_mut()).context("missing repo")?;
+    /// assert!(repo.rename("~/a", "~/b"));
+    /// assert!(!repo.rename("~/b", "~/c"));
+    /// assert!(!repo.rename("~/x", "~/y"));
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r#"
+    /// ## Before a.
+    /// [repo."~/b"] # Trailing.
+    /// url = "a"
+    ///
+    /// [repo."~/b".env]
+    /// x = 1
+    ///
+    /// [repo."~/c"]
+    /// "#
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn rename<F, T>(&mut self, from: F, to: T) -> bool
+    where
+        F: AsRef<str>,
+        T: AsRef<str>,
+    {
+        self.data.rename_key(self.id, from.as_ref(), to.as_ref())
+    }
+
     /// Remove every key from the table.
     ///
     /// # Examples
@@ -595,6 +654,79 @@ impl<'a> TableMut<'a> {
         let id = self
             .data
             .insert_table(self.id, index, key.as_ref())
+            .unwrap_or(Id::DANGLING);
+
+        TableMut::new(self.data, id)
+    }
+
+    /// Insert an empty implicit table: one without text of its own, which
+    /// is written only through what is inserted into it, like the `repo`
+    /// table of a document with a `[repo."~/b"]` header but no `[repo]`.
+    ///
+    /// Sub-tables inserted with [`TableMut::insert_table`] get headers with
+    /// the full path, and no header is written for the implicit table
+    /// itself. Once a key is inserted into it, which needs a section of its
+    /// own, it gets its `[header]`, written before the first header of its
+    /// sub-tables. An implicit table inside an inline table is written as
+    /// dotted keys.
+    ///
+    /// Anything at `key` is removed first. An implicit table which stays
+    /// empty is not written at all, so it is gone once the document is
+    /// parsed again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("# Config.\nname = \"x\"\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut repo = root.insert_implicit_table("repo");
+    /// repo.insert_table("~/b").insert_string("url", "b");
+    /// assert_eq!(doc.to_string(), "# Config.\nname = \"x\"\n\n[repo.\"~/b\"]\nurl = \"b\"\n");
+    ///
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut repo = root.get_into_mut("repo").and_then(|v| v.into_table_mut()).context("missing repo")?;
+    /// repo.insert_bool("default", true);
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     "# Config.\nname = \"x\"\n\n[repo]\ndefault = true\n\n[repo.\"~/b\"]\nurl = \"b\"\n"
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_implicit_table<K>(&mut self, key: K) -> TableMut<'_>
+    where
+        K: AsRef<str>,
+    {
+        self.insert_implicit_table_at(usize::MAX, key)
+    }
+
+    /// Insert an empty implicit table at `index` of the table's keys, or at
+    /// the end if `index` is past it.
+    ///
+    /// See [`TableMut::insert_implicit_table`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[a]\n\n[c]\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_implicit_table_at(1, "b").insert_table("x");
+    /// assert_eq!(root.as_ref().iter().map(|(k, _)| k).collect::<Vec<_>>(), ["a", "b", "c"]);
+    /// assert_eq!(doc.to_string(), "[a]\n\n[b.x]\n\n[c]\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_implicit_table_at<K>(&mut self, index: usize, key: K) -> TableMut<'_>
+    where
+        K: AsRef<str>,
+    {
+        let id = self
+            .data
+            .insert_implicit_table(self.id, index, key.as_ref())
             .unwrap_or(Id::DANGLING);
 
         TableMut::new(self.data, id)

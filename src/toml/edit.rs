@@ -202,6 +202,96 @@ fn format_segment(out: &mut String, segment: &str) {
     }
 }
 
+/// The byte ranges of the segments of a key, or of the key in a `[header]`
+/// or `[[header]]`.
+fn segment_spans(s: &str) -> Vec<(usize, usize)> {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut out = Vec::new();
+
+    let skip_ws = |i: &mut usize| {
+        while matches!(b.get(*i), Some(b' ' | b'\t')) {
+            *i = i.saturating_add(1);
+        }
+    };
+
+    while b.get(i) == Some(&b'[') {
+        i = i.saturating_add(1);
+    }
+
+    loop {
+        skip_ws(&mut i);
+        let start = i;
+
+        match b.get(i) {
+            Some(b'"') => {
+                i = i.saturating_add(1);
+
+                while let Some(&c) = b.get(i) {
+                    i = i.saturating_add(1);
+
+                    match c {
+                        b'\\' => i = i.saturating_add(1),
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            Some(b'\'') => {
+                i = i.saturating_add(1);
+
+                while let Some(&c) = b.get(i) {
+                    i = i.saturating_add(1);
+
+                    if c == b'\'' {
+                        break;
+                    }
+                }
+            }
+            _ => {
+                while let Some(b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') = b.get(i) {
+                    i = i.saturating_add(1);
+                }
+            }
+        }
+
+        out.push((start, i.min(s.len())));
+        skip_ws(&mut i);
+
+        if b.get(i) != Some(&b'.') {
+            break;
+        }
+
+        i = i.saturating_add(1);
+    }
+
+    out
+}
+
+/// Rewrite segment `n` of a key or header as `to`, keeping the rest of its
+/// text.
+fn rewrite_segment(text: &mut Box<str>, n: usize, to: &str) {
+    let Some(&(start, end)) = segment_spans(text).get(n) else {
+        return;
+    };
+
+    let (Some(head), Some(tail)) = (text.get(..start), text.get(end..)) else {
+        return;
+    };
+
+    let mut out = String::from(head);
+    format_segment(&mut out, to);
+    out.push_str(tail);
+    *text = out.into();
+}
+
+/// Set segment `n` of a decoded path to `to`.
+fn rename_segment(path: &mut [Box<str>], n: usize, to: &str) {
+    if let Some(segment) = path.get_mut(n) {
+        *segment = to.into();
+    }
+}
+
 pub(crate) fn format_path(path: &[Box<str>]) -> Box<str> {
     let mut out = String::new();
 
@@ -408,7 +498,7 @@ impl Data {
             TableKind::Root | TableKind::Header | TableKind::Inline { .. } => {
                 Some((table, Vec::new()))
             }
-            TableKind::Dotted { section, path } => Some((*section, path.clone())),
+            TableKind::Dotted { section, path, .. } => Some((*section, path.clone())),
         }
     }
 
@@ -523,7 +613,7 @@ impl Data {
     /// Attach a dotted table to the tables along its path again, after it
     /// was removed for being empty.
     fn attach(&mut self, table: Id) {
-        let Some(TableKind::Dotted { section, path }) = self.kind(table) else {
+        let Some(TableKind::Dotted { section, path, .. }) = self.kind(table) else {
             return;
         };
 
@@ -553,6 +643,7 @@ impl Data {
                     kind: TableKind::Dotted {
                         section,
                         path: path.get(..=n).unwrap_or_default().to_vec(),
+                        implicit: false,
                     },
                 })
             };
@@ -815,6 +906,7 @@ impl Data {
     ) -> Option<Id> {
         self.kind(table)?;
         self.attach(table);
+        self.promote(table);
 
         if let Some(existing) = self.entry(table, key) {
             if self.has_text(existing) {
@@ -859,7 +951,7 @@ impl Data {
 
         let (_, index) = self.entry_at(table, index)?;
 
-        let later = match self.get(table)? {
+        let mut later = match self.get(table)? {
             Raw::Table { entries, .. } => entries
                 .iter()
                 .skip(index)
@@ -867,6 +959,28 @@ impl Data {
                 .collect::<BTreeSet<_>>(),
             _ => BTreeSet::new(),
         };
+
+        // A table without a header of its own, such as an implicit table,
+        // comes before the keys after it in its parents too.
+        let mut current = table;
+
+        while let Some(TableKind::Dotted { .. }) = self.kind(current) {
+            let Some((parent, key)) = self.parent_of(current) else {
+                break;
+            };
+
+            if let Some(Raw::Table { entries, .. }) = self.get(parent) {
+                let after = entries
+                    .iter()
+                    .skip_while(|e| e.0 != key)
+                    .skip(1)
+                    .flat_map(|e| self.subtree(e.1));
+
+                later.extend(after);
+            }
+
+            current = parent;
+        }
 
         // Only headers after the start of the section can be inserted
         // before, so the keys of the section stay with it.
@@ -905,6 +1019,208 @@ impl Data {
         self.insert_item(at, item, "", true);
         self.entries_mut(table)?.insert(index, (key.into(), id));
         Some(id)
+    }
+
+    /// Give an implicit table, which is only written through the headers of
+    /// its sub-tables, a `[header]` of its own so that keys can be written
+    /// in its section. It goes before the first header of its sub-tables,
+    /// else after the section it was implicit in.
+    fn promote(&mut self, table: Id) {
+        let Some(&TableKind::Dotted {
+            section,
+            ref path,
+            implicit: true,
+        }) = self.kind(table)
+        else {
+            return;
+        };
+
+        let rel = path.clone();
+
+        if !matches!(
+            self.kind(section),
+            Some(TableKind::Root | TableKind::Header)
+        ) {
+            return;
+        }
+
+        let Some(abs) = self.path_of(table) else {
+            return;
+        };
+
+        let sub = self.subtree(table);
+
+        let at = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::Table { table: t, .. } if sub.contains(t)))
+            .unwrap_or_else(|| {
+                self.region_end(&self.subtree(section))
+                    .and_then(|n| n.checked_add(1))
+                    .unwrap_or(self.items.len())
+            });
+
+        // The implicit tables below it are now written in its section.
+        for raw in self.values_mut() {
+            let Raw::Table {
+                kind:
+                    TableKind::Dotted {
+                        section: s,
+                        path: p,
+                        ..
+                    },
+                ..
+            } = raw
+            else {
+                continue;
+            };
+
+            if *s != section || p.len() <= rel.len() {
+                continue;
+            }
+
+            if let Some(rest) = p.strip_prefix(rel.as_slice()) {
+                *p = rest.to_vec();
+                *s = table;
+            }
+        }
+
+        if let Some(Raw::Table { kind, .. }) = self.get_mut(table) {
+            *kind = TableKind::Header;
+        }
+
+        let mut header = String::from("[");
+        header.push_str(&format_path(&abs));
+        header.push(']');
+
+        let item = Item::Table {
+            prefix: Box::default(),
+            header: header.into(),
+            table,
+        };
+
+        self.insert_item(at, item, "", true);
+    }
+
+    /// Insert an implicit table at `key` and `index`: a table with no text
+    /// of its own, written only through the keys and headers of what is
+    /// inserted into it. Returns the logical table.
+    pub(crate) fn insert_implicit_table(
+        &mut self,
+        table: Id,
+        index: usize,
+        key: &str,
+    ) -> Option<Id> {
+        self.kind(table)?;
+        self.remove_key(table, key);
+        self.attach(table);
+
+        let (section, mut path) = self.section_of(table)?;
+        path.push(key.into());
+
+        let (_, index) = self.entry_at(table, index)?;
+
+        let id = self.insert(Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Dotted {
+                section,
+                path,
+                implicit: true,
+            },
+        });
+
+        self.entries_mut(table)?.insert(index, (key.into(), id));
+        Some(id)
+    }
+
+    /// Rename `from` in `table` to `to`, keeping its position and
+    /// everything written for it. Fails if `from` is missing or `to` is
+    /// present.
+    pub(crate) fn rename_key(&mut self, table: Id, from: &str, to: &str) -> bool {
+        let Some(entries) = self.entries_mut(table) else {
+            return false;
+        };
+
+        if from == to {
+            return entries.iter().any(|(k, _)| **k == *from);
+        }
+
+        if entries.iter().any(|(k, _)| **k == *to) {
+            return false;
+        }
+
+        let Some(entry) = entries.iter_mut().find(|(k, _)| **k == *from) else {
+            return false;
+        };
+
+        entry.0 = to.into();
+        let value = entry.1;
+
+        let Some((section, mut old)) = self.section_of(table) else {
+            return true;
+        };
+
+        let depth = old.len();
+        old.push(from.into());
+        let sub = self.subtree(value);
+
+        match self.kind(section) {
+            Some(&TableKind::Inline { owner }) => {
+                if let Some(Raw::InlineTable { items, .. }) = self.get_mut(owner) {
+                    for item in items.iter_mut().filter(|i| i.path.starts_with(&old)) {
+                        rewrite_segment(&mut item.key, depth, to);
+                        rename_segment(&mut item.path, depth, to);
+                    }
+                }
+            }
+            Some(TableKind::Root | TableKind::Header) => {
+                let has_headers = self
+                    .items
+                    .iter()
+                    .any(|item| matches!(item, Item::Table { table, .. } if sub.contains(table)));
+
+                let header_depth = if has_headers {
+                    self.path_of(table).map(|p| p.len())
+                } else {
+                    None
+                };
+
+                for item in &mut self.items {
+                    match item {
+                        Item::Table { header, table, .. } => {
+                            if let (true, Some(n)) = (sub.contains(table), header_depth) {
+                                rewrite_segment(header, n, to);
+                            }
+                        }
+                        Item::KeyValue {
+                            key, path, table, ..
+                        } => {
+                            if *table == section && path.starts_with(&old) {
+                                rewrite_segment(key, depth, to);
+                                rename_segment(path, depth, to);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        for id in sub {
+            if let Some(Raw::Table {
+                kind: TableKind::Dotted {
+                    section: s, path, ..
+                },
+                ..
+            }) = self.get_mut(id)
+            {
+                if *s == section && path.starts_with(&old) {
+                    rename_segment(path, depth, to);
+                }
+            }
+        }
+
+        true
     }
 
     /// Remove `key` from `table` with everything written for it.

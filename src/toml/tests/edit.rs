@@ -161,11 +161,12 @@ fn insert_dotted() {
         "x.a = 1\nx.b = 3\ny = 2\n",
     );
 
-    // A table only created by the header of a sub-table.
+    // A table only created by the header of a sub-table gets a header of
+    // its own.
     edit(
         "[a.b]\nc = 1\n",
         |doc| table(doc, &["a"]).insert_i64("d", 2),
-        "a.d = 2\n\n[a.b]\nc = 1\n",
+        "[a]\nd = 2\n\n[a.b]\nc = 1\n",
     );
 
     edit(
@@ -530,7 +531,7 @@ fn insert_into_implicit_table_defined_later() {
         |doc| {
             table(doc, &["a", "b"]).insert_i64("z", 3);
         },
-        "[a.b.c]\nx = 1\n\n[a]\ny = 2\nb.z = 3\n",
+        "[a.b]\nz = 3\n\n[a.b.c]\nx = 1\n\n[a]\ny = 2\n",
     );
 }
 
@@ -873,5 +874,190 @@ fn array_inline_table() {
             assert_eq!(t.len(), 1);
         },
         "[[t]]\nn = 1\n",
+    );
+}
+
+#[test]
+fn rename_plain_key() {
+    edit(
+        "# Before.\na = 1 # a\nb = 2\n# After.\nc = 3\n",
+        |doc| {
+            let mut root = root(doc);
+            assert!(root.rename("b", "x y"));
+            assert_eq!(keys(doc, &[]), ["a", "x y", "c"]);
+        },
+        "# Before.\na = 1 # a\n\"x y\" = 2\n# After.\nc = 3\n",
+    );
+}
+
+#[test]
+fn rename_refuses_existing_and_missing() {
+    edit(
+        "a = 1\nb = 2\n",
+        |doc| {
+            let mut root = root(doc);
+            assert!(!root.rename("a", "b"));
+            assert!(!root.rename("x", "y"));
+            assert!(root.rename("a", "a"));
+        },
+        "a = 1\nb = 2\n",
+    );
+}
+
+#[test]
+fn rename_header_table() {
+    edit(
+        "x = 0\n\n# About t.\n[t] # t\na = 1 # a\n\n# About sub.\n[ t . 'sub' ]\nb = 2\n\n[[t.arr]]\nc = 3\n\n[[t.arr]]\nc = 4\n\n[u]\n",
+        |doc| {
+            assert!(root(doc).rename("t", "new"));
+            assert_eq!(keys(doc, &[]), ["x", "new", "u"]);
+        },
+        "x = 0\n\n# About t.\n[new] # t\na = 1 # a\n\n# About sub.\n[ new . 'sub' ]\nb = 2\n\n[[new.arr]]\nc = 3\n\n[[new.arr]]\nc = 4\n\n[u]\n",
+    );
+
+    // A sub-table renamed under an implicit parent.
+    edit(
+        "# a\n[repo.\"~/a\"] # a\nurl = \"a\"\n\n[repo.\"~/a\".env]\nx = 1\n\n# b\n[repo.\"~/b\"]\n",
+        |doc| {
+            assert!(table(doc, &["repo"]).rename("~/a", "~/c"));
+            assert_eq!(keys(doc, &["repo"]), ["~/c", "~/b"]);
+        },
+        "# a\n[repo.\"~/c\"] # a\nurl = \"a\"\n\n[repo.\"~/c\".env]\nx = 1\n\n# b\n[repo.\"~/b\"]\n",
+    );
+}
+
+#[test]
+fn rename_array_of_tables() {
+    edit(
+        "[[bin]]\nname = \"a\"\n\n[bin.extra]\nx = 1\n\n[[bin]]\nname = \"b\"\n",
+        |doc| assert!(root(doc).rename("bin", "example")),
+        "[[example]]\nname = \"a\"\n\n[example.extra]\nx = 1\n\n[[example]]\nname = \"b\"\n",
+    );
+}
+
+#[test]
+fn rename_dotted() {
+    edit(
+        "a.b.c = 1 # c\nx = 0\na.b.d = 2\na.e = 3\n",
+        |doc| {
+            assert!(table(doc, &["a"]).rename("b", "z"));
+            assert_eq!(keys(doc, &["a"]), ["z", "e"]);
+        },
+        "a.z.c = 1 # c\nx = 0\na.z.d = 2\na.e = 3\n",
+    );
+
+    // The renamed table keeps working for later edits.
+    edit(
+        "[t]\na.b = 1\n",
+        |doc| {
+            assert!(table(doc, &["t"]).rename("a", "q"));
+            table(doc, &["t", "q"]).insert_i64("c", 2);
+            assert!(table(doc, &["t", "q"]).remove("b"));
+        },
+        "[t]\nq.c = 2\n",
+    );
+}
+
+#[test]
+fn rename_inline() {
+    edit(
+        "t = { a = 1, b.c = 2, b.d = { e = 3 } } # t\n",
+        |doc| {
+            assert!(table(doc, &["t"]).rename("b", "x"));
+            assert!(table(doc, &["t", "x", "d"]).rename("e", "f"));
+            assert_eq!(keys(doc, &["t"]), ["a", "x"]);
+        },
+        "t = { a = 1, x.c = 2, x.d = { f = 3 } } # t\n",
+    );
+
+    edit(
+        "[p]\nt = { a = 1 }\n",
+        |doc| assert!(table(doc, &["p"]).rename("t", "u")),
+        "[p]\nu = { a = 1 }\n",
+    );
+}
+
+#[test]
+fn implicit_table() {
+    // Only the header of the sub-table is written.
+    edit(
+        "# Config.\nname = \"x\" # n\n",
+        |doc| {
+            let mut root = root(doc);
+            let mut repo = root.insert_implicit_table("repo");
+            repo.insert_table("~/b").insert_string("url", "b");
+            repo.insert_table("~/c");
+        },
+        "# Config.\nname = \"x\" # n\n\n[repo.\"~/b\"]\nurl = \"b\"\n\n[repo.\"~/c\"]\n",
+    );
+
+    // Into a document with only comments.
+    edit(
+        "# Only a comment.\n",
+        |doc| {
+            root(doc).insert_implicit_table("repo").insert_table("a");
+        },
+        "# Only a comment.\n[repo.a]\n",
+    );
+
+    // Nested implicit tables, and keys after it in its parent.
+    edit(
+        "[a]\nx = 1\n\n# About c.\n[c]\n",
+        |doc| {
+            let mut root = root(doc);
+            let mut b = root.insert_implicit_table_at(1, "b");
+            b.insert_implicit_table("d").insert_table("e");
+        },
+        "[a]\nx = 1\n\n[b.d.e]\n\n# About c.\n[c]\n",
+    );
+}
+
+#[test]
+fn implicit_table_gets_header() {
+    // Once it has a key of its own, before its sub-tables.
+    edit(
+        "x = 0\n\n# About b.\n[repo.\"~/b\"] # b\nurl = \"b\"\n",
+        |doc| {
+            table(doc, &["repo"]).insert_bool("default", true);
+            table(doc, &["repo"]).insert_i64("n", 1);
+        },
+        "x = 0\n\n[repo]\ndefault = true\nn = 1\n\n# About b.\n[repo.\"~/b\"] # b\nurl = \"b\"\n",
+    );
+
+    // Sub-tables inserted after it keep working.
+    edit(
+        "",
+        |doc| {
+            let mut root = root(doc);
+            let mut repo = root.insert_implicit_table("repo");
+            repo.insert_table("a").insert_i64("x", 1);
+            repo.insert_string("default", "a");
+            repo.insert_table("b");
+        },
+        "[repo]\ndefault = \"a\"\n\n[repo.a]\nx = 1\n\n[repo.b]\n",
+    );
+
+    // Implicit inside an implicit table.
+    edit(
+        "[a.b.c]\nx = 1\n",
+        |doc| table(doc, &["a", "b"]).insert_i64("y", 2),
+        "[a.b]\ny = 2\n\n[a.b.c]\nx = 1\n",
+    );
+
+    // A table defined by dotted keys stays dotted.
+    edit(
+        "a.b = 1\n\n[a.c]\nd = 2\n",
+        |doc| table(doc, &["a"]).insert_i64("e", 3),
+        "a.b = 1\na.e = 3\n\n[a.c]\nd = 2\n",
+    );
+}
+
+#[test]
+fn implicit_table_crlf() {
+    // The comment stays with the header it is before.
+    edit(
+        "# c\r\n[repo.a]\r\nx = 1\r\n",
+        |doc| table(doc, &["repo"]).insert_i64("y", 2),
+        "[repo]\r\ny = 2\r\n\r\n# c\r\n[repo.a]\r\nx = 1\r\n",
     );
 }

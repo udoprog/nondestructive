@@ -267,6 +267,14 @@ impl<'a> Parser<'a> {
                     kind: TableKind::Dotted { .. },
                     ..
                 }) => {
+                    if let Some(Raw::Table {
+                        kind: TableKind::Dotted { implicit, .. },
+                        ..
+                    }) = self.data.get_mut(id)
+                    {
+                        *implicit = false;
+                    }
+
                     self.dotted.insert(id);
                     return Ok(id);
                 }
@@ -288,7 +296,11 @@ impl<'a> Parser<'a> {
 
         let id = self.data.insert(Raw::Table {
             entries: Vec::new(),
-            kind: TableKind::Dotted { section, path },
+            kind: TableKind::Dotted {
+                section,
+                path,
+                implicit: header,
+            },
         });
 
         if !header {
@@ -321,7 +333,7 @@ impl<'a> Parser<'a> {
             {
                 let old = core::mem::replace(kind, TableKind::Header);
 
-                if let TableKind::Dotted { section, path } = old {
+                if let TableKind::Dotted { section, path, .. } = old {
                     self.rehome(section, &path, id);
                 }
 
@@ -345,6 +357,7 @@ impl<'a> Parser<'a> {
                     TableKind::Dotted {
                         section: s,
                         path: p,
+                        ..
                     },
                 ..
             } = raw
