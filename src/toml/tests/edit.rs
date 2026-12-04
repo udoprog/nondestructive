@@ -1343,3 +1343,289 @@ fn replace_body_errors() {
         toml::ErrorKind::NoBody
     );
 }
+
+/// Take the entry at `key` of the table at `path` in `from`, and insert it
+/// at `key` of the table at `to_path` in `to`, checking both documents.
+#[track_caller]
+fn move_entry(
+    from: (&str, &[&str]),
+    key: &str,
+    to: (&str, &[&str]),
+    expected_from: &str,
+    expected_to: &str,
+) {
+    let mut entry = None;
+
+    edit(
+        from.0,
+        |doc| entry = table(doc, from.1).take_entry(key),
+        expected_from,
+    );
+
+    let entry = entry.unwrap();
+
+    edit(
+        to.0,
+        |doc| table(doc, to.1).insert_entry(key, &entry).unwrap(),
+        expected_to,
+    );
+}
+
+const REPOS: &str = r#"# Repos.
+
+# About a.
+[repo."~/a"] # a
+url = "a" # url
+
+# The env.
+[repo."~/a".env]
+x = 1
+
+[repo."~/b"]
+url = "b"
+"#;
+
+const MOVED_A: &str = r#"# About a.
+[repo."~/a"] # a
+url = "a" # url
+
+# The env.
+[repo."~/a".env]
+x = 1
+"#;
+
+const LEFT_B: &str = "# Repos.\n\n[repo.\"~/b\"]\nurl = \"b\"\n";
+
+#[test]
+fn move_table_with_comments_and_sub_tables() {
+    let implicit = |doc: &mut Document| {
+        let entry = toml::from_slice(REPOS)
+            .unwrap()
+            .as_ref()
+            .as_table()
+            .and_then(|t| t.get("repo")?.as_table()?.copy_entry("~/a"))
+            .unwrap();
+
+        root(doc)
+            .insert_implicit_table("repo")
+            .insert_entry("~/a", &entry)
+            .unwrap();
+    };
+
+    edit("", implicit, MOVED_A);
+    edit(
+        "# Comment only.\n",
+        implicit,
+        &format!("# Comment only.\n\n{MOVED_A}"),
+    );
+
+    move_entry(
+        (REPOS, &["repo"]),
+        "~/a",
+        ("[t]\nx = 1\n\n[repo]\ny = 2\n\n[u]\n", &["repo"]),
+        LEFT_B,
+        &format!("[t]\nx = 1\n\n[repo]\ny = 2\n\n{MOVED_A}\n[u]\n"),
+    );
+
+    move_entry(
+        (REPOS, &["repo"]),
+        "~/a",
+        ("[repo.\"~/c\"]\nurl = \"c\"\n", &["repo"]),
+        LEFT_B,
+        &format!("[repo.\"~/c\"]\nurl = \"c\"\n\n{MOVED_A}"),
+    );
+}
+
+#[test]
+fn move_plain_key() {
+    let from = ("x = 1\n# About a.\na = 2 # a\nb = 3\n", &[][..]);
+    let left = "x = 1\nb = 3\n";
+
+    move_entry(from, "a", ("", &[]), left, "# About a.\na = 2 # a\n");
+    move_entry(
+        from,
+        "a",
+        ("# Comment only.\n", &[]),
+        left,
+        "# Comment only.\n# About a.\na = 2 # a\n",
+    );
+    move_entry(
+        from,
+        "a",
+        ("y = 0\n\n[t]\nz = 1\n", &[]),
+        left,
+        "y = 0\n# About a.\na = 2 # a\n\n[t]\nz = 1\n",
+    );
+    move_entry(
+        from,
+        "a",
+        ("[t]\n  z = 1 # z\n\n[u]\n", &["t"]),
+        left,
+        "[t]\n  z = 1 # z\n# About a.\na = 2 # a\n\n[u]\n",
+    );
+}
+
+#[test]
+fn move_inline_table() {
+    let from = (
+        "x = 1\n\n# About a.\na = { b = 1, c = [1, 2] } # a\n\n[t]\n",
+        &[][..],
+    );
+    let left = "x = 1\n\n[t]\n";
+    let moved = "# About a.\na = { b = 1, c = [1, 2] } # a\n";
+
+    move_entry(from, "a", ("", &[]), left, moved);
+    move_entry(
+        from,
+        "a",
+        ("# Comment only.\n", &[]),
+        left,
+        &format!("# Comment only.\n{moved}"),
+    );
+    move_entry(
+        from,
+        "a",
+        ("[t]\nz = 1\n\n[u]\n", &["t"]),
+        left,
+        &format!("[t]\nz = 1\n{moved}\n[u]\n"),
+    );
+    move_entry(
+        from,
+        "a",
+        ("t = { z = 1 }\n", &["t"]),
+        left,
+        "t = { z = 1, a = { b = 1, c = [1, 2] } }\n",
+    );
+}
+
+#[test]
+fn move_dotted_keys() {
+    move_entry(
+        ("a.b = 1\nx = 0\n# c\na.c = 2 # c\n", &[]),
+        "a",
+        ("[t]\ny = 1\n", &["t"]),
+        "x = 0\n",
+        "[t]\ny = 1\na.b = 1\n# c\na.c = 2 # c\n",
+    );
+
+    move_entry(
+        ("t = { a = 1, b.c = 2, b.d = 3 }\n", &["t"]),
+        "b",
+        ("x = 0\n\n[u]\n", &[]),
+        "t = { a = 1 }\n",
+        "x = 0\nb.c = 2\nb.d = 3\n\n[u]\n",
+    );
+
+    move_entry(
+        ("a.b = 1\n\n[a.c]\nd = 2\n", &[]),
+        "a",
+        ("x = 0\n\n[t]\n", &["t"]),
+        "",
+        "x = 0\n\n[t]\na.b = 1\n\n[t.a.c]\nd = 2\n",
+    );
+}
+
+#[test]
+fn move_array_of_tables_and_split_sections() {
+    move_entry(
+        ("[[a]]\nb = 1\n\n[x]\n\n# second\n[[a]]\nb = 2\n", &[]),
+        "a",
+        ("[t]\n", &["t"]),
+        "[x]\n",
+        "[t]\n\n[[t.a]]\nb = 1\n\n# second\n[[t.a]]\nb = 2\n",
+    );
+
+    move_entry(
+        ("[t]\na = 1\n\n[u]\n\n[t.sub]\nb = 2\n", &[]),
+        "t",
+        ("z = 0\n", &[]),
+        "[u]\n",
+        "z = 0\n\n[t]\na = 1\n\n[t.sub]\nb = 2\n",
+    );
+}
+
+#[test]
+fn move_entry_crlf() {
+    move_entry(
+        ("a = 1\r\n# c\r\nb = '''\r\nx\r\n'''\r\n", &[]),
+        "b",
+        ("[t]\n", &["t"]),
+        "a = 1\r\n",
+        "[t]\n# c\nb = '''\nx\n'''\n",
+    );
+
+    move_entry(
+        ("[t] # t\nb = 1\n", &[]),
+        "t",
+        ("x = 0\r\n", &[]),
+        "",
+        "x = 0\r\n\r\n[t] # t\r\nb = 1\r\n",
+    );
+}
+
+#[test]
+fn insert_entry_replaces_and_renames() {
+    let entry = toml::from_slice("[t] # t\nb = 1\n\n[t.c]\n")
+        .unwrap()
+        .as_ref()
+        .as_table()
+        .and_then(|t| t.copy_entry("t"))
+        .unwrap();
+
+    edit(
+        "x = 0\nu = 5\n",
+        |doc| root(doc).insert_entry("u", &entry).unwrap(),
+        "x = 0\n\n[u] # t\nb = 1\n\n[u.c]\n",
+    );
+
+    edit(
+        "[a]\n\n[b]\n",
+        |doc| root(doc).insert_entry_at(1, "new", &entry).unwrap(),
+        "[a]\n\n[new] # t\nb = 1\n\n[new.c]\n\n[b]\n",
+    );
+}
+
+#[test]
+fn take_and_insert_entry_round_trip() {
+    let input = "a = 1 # a\n\n# About t.\n[t]\nb = 2\n\n[t.c]\nd = 3\n\n[u]\n";
+
+    for (n, key) in ["a", "t", "u"].into_iter().enumerate() {
+        edit(
+            input,
+            |doc| {
+                let entry = root(doc).take_entry(key).unwrap();
+                root(doc).insert_entry_at(n, key, &entry).unwrap();
+            },
+            input,
+        );
+    }
+}
+
+#[test]
+fn insert_entry_errors() {
+    let entry = toml::from_slice("[t]\nb = 1\n")
+        .unwrap()
+        .as_ref()
+        .as_table()
+        .and_then(|t| t.copy_entry("t"))
+        .unwrap();
+
+    let mut doc = toml::from_slice("i = { x = 1 }\n").unwrap();
+    let error = table(&mut doc, &["i"])
+        .insert_entry("t", &entry)
+        .unwrap_err();
+    assert_eq!(*error.kind(), toml::ErrorKind::InlineHeaders);
+    assert_eq!(doc.to_string(), "i = { x = 1 }\n");
+
+    // An existing key is replaced with everything written for it.
+    let mut doc = toml::from_slice("[a]\n\n[a.t]\nx = 1\n\n[a.t.v]\n").unwrap();
+    assert!(table(&mut doc, &["a"]).take_entry("missing").is_none());
+    let entry = toml::from_slice("[t.u]\n").unwrap();
+    let entry = entry
+        .as_ref()
+        .as_table()
+        .and_then(|t| t.copy_entry("t"))
+        .unwrap();
+    table(&mut doc, &["a"]).insert_entry("t", &entry).unwrap();
+    assert_eq!(doc.to_string(), "[a]\n\n[a.t.u]\n");
+}

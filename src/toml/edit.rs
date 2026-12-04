@@ -154,7 +154,7 @@ where
 
 /// Split trivia at its first line ending, into the rest of the line before
 /// it and the line ending with everything after it.
-fn split_line(s: &str) -> (&str, &str) {
+pub(crate) fn split_line(s: &str) -> (&str, &str) {
     let Some(n) = s.find('\n') else {
         return (s, "");
     };
@@ -177,7 +177,7 @@ fn newline_of(s: &str) -> &'static str {
 }
 
 /// The text after the first line ending of trivia.
-fn after_line(s: &str) -> &str {
+pub(crate) fn after_line(s: &str) -> &str {
     let (_, rest) = split_line(s);
     rest.strip_prefix("\r\n")
         .or_else(|| rest.strip_prefix('\n'))
@@ -204,7 +204,7 @@ fn format_segment(out: &mut String, segment: &str) {
 
 /// The byte ranges of the segments of a key, or of the key in a `[header]`
 /// or `[[header]]`.
-fn segment_spans(s: &str) -> Vec<(usize, usize)> {
+pub(crate) fn segment_spans(s: &str) -> Vec<(usize, usize)> {
     let b = s.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
@@ -493,7 +493,7 @@ impl Data {
 
     /// The table whose section the keys of `table` are written in, and the
     /// path they are prefixed with there.
-    fn section_of(&self, table: Id) -> Option<(Id, Vec<Box<str>>)> {
+    pub(crate) fn section_of(&self, table: Id) -> Option<(Id, Vec<Box<str>>)> {
         match self.kind(table)? {
             TableKind::Root | TableKind::Header | TableKind::Inline { .. } => {
                 Some((table, Vec::new()))

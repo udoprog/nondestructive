@@ -38,7 +38,7 @@ fn first_line_end(s: &str) -> Option<usize> {
 /// The offset in the lines before a header where the trivia belonging to
 /// it starts: the comments directly before it, with the run of blank lines
 /// before them. The lines before that offset stay with what comes before.
-fn attached(s: &str) -> usize {
+pub(crate) fn attached(s: &str) -> usize {
     let mut offset = 0usize;
     let mut run = None;
     let mut found = 0;

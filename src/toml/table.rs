@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 
 use crate::toml::data::{Data, Id, Raw};
-use crate::toml::Value;
+use crate::toml::{Entry, Value};
 
 /// A table, from a `[table]` header, dotted keys or an inline table.
 ///
@@ -203,6 +203,35 @@ impl<'a> Table<'a> {
     #[must_use]
     pub fn body(&self) -> Option<String> {
         Some(self.data.body(self.id)?.as_str().into())
+    }
+
+    /// Copy the entry at `key` with all the text written for it, to be
+    /// inserted elsewhere with [`TableMut::insert_entry`].
+    ///
+    /// See [`TableMut::take_entry`] for what the entry holds.
+    ///
+    /// [`TableMut::insert_entry`]: crate::toml::TableMut::insert_entry
+    /// [`TableMut::take_entry`]: crate::toml::TableMut::take_entry
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let from = toml::from_slice("# About a.\na = { b = 1 } # a\n")?;
+    /// let entry = from.as_ref().as_table().and_then(|t| t.copy_entry("a")).context("missing a")?;
+    ///
+    /// let mut to = toml::from_slice("[t]\nx = 1\n")?;
+    /// let root = to.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_into_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    /// t.insert_entry("c", &entry)?;
+    /// assert_eq!(to.to_string(), "[t]\nx = 1\n# About a.\nc = { b = 1 } # a\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn copy_entry(&self, key: &str) -> Option<Entry> {
+        self.data.copy_entry(self.id, key)
     }
 
     /// Iterate over the keys and values of the table, in the order they were

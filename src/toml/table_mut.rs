@@ -2,7 +2,7 @@ use core::fmt;
 
 use crate::toml::data::{Data, Id, Raw};
 use crate::toml::edit;
-use crate::toml::{ArrayMut, Datetime, Error, Table, ValueMut};
+use crate::toml::{ArrayMut, Datetime, Entry, Error, Table, ValueMut};
 
 /// A mutable table, from a `[table]` header, dotted keys or an inline table.
 ///
@@ -443,6 +443,161 @@ impl<'a> TableMut<'a> {
     /// ```
     pub fn replace_body(&mut self, text: &str) -> Result<(), Error> {
         self.id = self.data.replace_body(self.id, text)?;
+        Ok(())
+    }
+
+    /// Remove the entry at `key` and return it with all the text written for
+    /// it, to be inserted elsewhere with [`TableMut::insert_entry`].
+    ///
+    /// The entry holds what [`TableMut::remove`] removes: the key-value
+    /// lines written for it in the section of this table, such as a plain
+    /// key, an inline table or dotted keys, and the `[header]` sections of
+    /// it and its sub-tables, with the comments before each of them and
+    /// their trailing comments. The paths in the keys and headers are
+    /// rewritten for where the entry is inserted, and the rest of its text
+    /// is kept verbatim.
+    ///
+    /// Comments directly before the first line of the document go with the
+    /// entry if that line is its.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice(
+    ///     r#"[repo."~/a"]
+    /// url = "a"
+    ///
+    /// ## About b.
+    /// [repo."~/b"] # b
+    /// url = "b"
+    ///
+    /// [repo."~/b".env]
+    /// x = 1
+    /// "#,
+    /// )?;
+    ///
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut repo = root.get_into_mut("repo").and_then(|v| v.into_table_mut()).context("missing repo")?;
+    /// let entry = repo.take_entry("~/b").context("missing ~/b")?;
+    /// assert!(repo.take_entry("~/b").is_none());
+    ///
+    /// repo.insert_entry_at(0, "~/c", &entry)?;
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     &r#"
+    /// ## About b.
+    /// [repo."~/c"] # b
+    /// url = "b"
+    ///
+    /// [repo."~/c".env]
+    /// x = 1
+    ///
+    /// [repo."~/a"]
+    /// url = "a"
+    /// "#[1..]
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn take_entry<K>(&mut self, key: K) -> Option<Entry>
+    where
+        K: AsRef<str>,
+    {
+        self.data.take_entry(self.id, key.as_ref())
+    }
+
+    /// Insert an entry taken with [`TableMut::take_entry`] or
+    /// [`Table::copy_entry`] at `key`, from this or another document.
+    ///
+    /// Anything at `key` is removed first. The entry's key-value lines are
+    /// written where [`TableMut::insert_string`] writes a line, and its
+    /// `[header]` sections where [`TableMut::insert_table`] writes a header.
+    /// The paths in its keys and headers become the path to `key`, and the
+    /// rest of its text, comments included, is kept. Line endings are made
+    /// those of this document.
+    ///
+    /// Into an inline table, the entry's lines are written as items of the
+    /// inline table, without their comments. An entry without any text,
+    /// like an empty implicit table, is inserted with
+    /// [`TableMut::insert_implicit_table`].
+    ///
+    /// The document is parsed again, so other [`Id`]s taken from it before
+    /// the call no longer refer to the same values. This table refers to
+    /// the new table afterwards.
+    ///
+    /// [`Id`]: crate::toml::Id
+    ///
+    /// # Errors
+    ///
+    /// Errors without changing the document if the entry has `[header]`
+    /// sections and this is an inline table
+    /// ([`ErrorKind::InlineHeaders`]), or if the result does not parse, such
+    /// as when a table elsewhere conflicts with it. The span of a parse
+    /// error is empty.
+    ///
+    /// [`ErrorKind::InlineHeaders`]: crate::toml::ErrorKind::InlineHeaders
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut from = toml::from_slice("# About a.\na = 1 # a\nb = 2\n")?;
+    /// let mut root = from.as_mut().into_table_mut().context("missing root")?;
+    /// let entry = root.take_entry("a").context("missing a")?;
+    /// assert_eq!(from.to_string(), "b = 2\n");
+    ///
+    /// let mut to = toml::from_slice("[t]\r\nx = 1\r\n\r\n[u]\r\n")?;
+    /// let root = to.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_into_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    /// t.insert_entry("a", &entry)?;
+    /// t.insert_bool("y", true);
+    /// assert_eq!(to.to_string(), "[t]\r\nx = 1\r\n# About a.\r\na = 1 # a\r\ny = true\r\n\r\n[u]\r\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_entry<K>(&mut self, key: K, entry: &Entry) -> Result<(), Error>
+    where
+        K: AsRef<str>,
+    {
+        self.insert_entry_at(usize::MAX, key, entry)
+    }
+
+    /// Insert an entry at `index` of the table's keys, or at the end if
+    /// `index` is past it.
+    ///
+    /// See [`TableMut::insert_entry`].
+    ///
+    /// # Errors
+    ///
+    /// As [`TableMut::insert_entry`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let from = toml::from_slice("a = 1 # a\n")?;
+    /// let entry = from.as_ref().as_table().and_then(|t| t.copy_entry("a")).context("missing a")?;
+    ///
+    /// let mut to = toml::from_slice("t = { x = 1, z = 3 }\n")?;
+    /// let root = to.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_into_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    /// t.insert_entry_at(1, "y", &entry)?;
+    /// assert_eq!(to.to_string(), "t = { x = 1, y = 1, z = 3 }\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_entry_at<K>(&mut self, index: usize, key: K, entry: &Entry) -> Result<(), Error>
+    where
+        K: AsRef<str>,
+    {
+        self.id = self
+            .data
+            .insert_entry(self.id, index, key.as_ref(), entry)?;
         Ok(())
     }
 

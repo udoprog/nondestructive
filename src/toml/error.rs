@@ -133,6 +133,11 @@ pub enum ErrorKind {
     ///
     /// See [`TableMut::replace_body`][crate::toml::TableMut::replace_body].
     OutsideTable,
+    /// An entry written with `[header]` tables cannot be inserted into an
+    /// inline table.
+    ///
+    /// See [`TableMut::insert_entry`][crate::toml::TableMut::insert_entry].
+    InlineHeaders,
 }
 
 impl fmt::Display for ErrorKind {
@@ -159,6 +164,9 @@ impl fmt::Display for ErrorKind {
             ErrorKind::DuplicateTable => "table is already defined",
             ErrorKind::NoBody => "table has no body of its own",
             ErrorKind::OutsideTable => "header is not of a sub-table of the table",
+            ErrorKind::InlineHeaders => {
+                "tables with headers cannot be inserted into an inline table"
+            }
         };
 
         f.write_str(s)

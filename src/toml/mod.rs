@@ -83,6 +83,9 @@ mod edit;
 
 mod body;
 
+mod entry;
+pub use self::entry::Entry;
+
 mod any;
 pub use self::any::Any;
 
