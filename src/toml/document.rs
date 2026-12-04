@@ -39,6 +39,10 @@ impl Document {
         Self { data, root }
     }
 
+    pub(crate) fn into_data(self) -> Data {
+        self.data
+    }
+
     /// Get the root table of the document as a [`Value`].
     ///
     /// # Examples

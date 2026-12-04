@@ -2,7 +2,7 @@ use core::fmt;
 
 use crate::toml::data::{Data, Id, Raw};
 use crate::toml::edit;
-use crate::toml::{ArrayMut, Datetime, Table, ValueMut};
+use crate::toml::{ArrayMut, Datetime, Error, Table, ValueMut};
 
 /// A mutable table, from a `[table]` header, dotted keys or an inline table.
 ///
@@ -381,6 +381,69 @@ impl<'a> TableMut<'a> {
     /// ```
     pub fn clear(&mut self) {
         self.data.clear_table(self.id);
+    }
+
+    /// Replace the body of the table with TOML text, as rendered by
+    /// [`Table::body`].
+    ///
+    /// The header of the table, its position in the document and the
+    /// comments before it are kept, and the body becomes `text` verbatim,
+    /// comments included. Headers in `text` must be of sub-tables of this
+    /// table, written with their absolute paths such as `[t.sub]`. A line
+    /// ending is added after `text` if it lacks one and more of the document
+    /// follows.
+    ///
+    /// Replacing the body with the unchanged text of [`Table::body`] leaves
+    /// the document byte for byte identical.
+    ///
+    /// The document is parsed again, so other [`Id`]s taken from it before
+    /// the call no longer refer to the same values. This table refers to
+    /// the new table afterwards.
+    ///
+    /// [`Id`]: crate::toml::Id
+    ///
+    /// # Errors
+    ///
+    /// Errors without changing the document if the table has no body of its
+    /// own ([`ErrorKind::NoBody`]), such as an inline table or one defined by
+    /// dotted keys, if `text` is not TOML, if it has a header which is not of
+    /// a sub-table ([`ErrorKind::OutsideTable`]), or if its keys or tables
+    /// conflict with the rest of the document. The span of the error is in
+    /// `text`, clamped to it if the conflict is reported elsewhere.
+    ///
+    /// [`ErrorKind::NoBody`]: crate::toml::ErrorKind::NoBody
+    /// [`ErrorKind::OutsideTable`]: crate::toml::ErrorKind::OutsideTable
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("# About t.\n[t] # header\na = 1\n\n# About u.\n[u]\n")?;
+    /// let root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_into_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    ///
+    /// let body = t.as_ref().body().context("missing body")?;
+    /// assert_eq!(body, "a = 1\n");
+    ///
+    /// t.replace_body("# New keys.\nb = 2\n\n[t.sub]\nc = 3\n")?;
+    /// assert_eq!(t.as_ref().get("b").and_then(|v| v.as_i64()), Some(2));
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     "# About t.\n[t] # header\n# New keys.\nb = 2\n\n[t.sub]\nc = 3\n\n# About u.\n[u]\n"
+    /// );
+    ///
+    /// let root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut t = root.get_into_mut("t").and_then(|v| v.into_table_mut()).context("missing t")?;
+    /// let error = t.replace_body("[u]\n").unwrap_err();
+    /// assert_eq!(*error.kind(), toml::ErrorKind::OutsideTable);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn replace_body(&mut self, text: &str) -> Result<(), Error> {
+        self.id = self.data.replace_body(self.id, text)?;
+        Ok(())
     }
 
     insert! {

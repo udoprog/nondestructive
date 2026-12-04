@@ -395,7 +395,7 @@ pub(crate) fn new_array() -> Raw {
 }
 
 impl Data {
-    fn newline(&self) -> &'static str {
+    pub(crate) fn newline(&self) -> &'static str {
         let prefixes = self
             .items
             .iter()
@@ -516,7 +516,7 @@ impl Data {
     }
 
     /// Every value inside of `id`, including itself.
-    fn subtree(&self, id: Id) -> BTreeSet<Id> {
+    pub(crate) fn subtree(&self, id: Id) -> BTreeSet<Id> {
         let mut out = BTreeSet::new();
         let mut stack = alloc::vec![id];
 
@@ -546,7 +546,7 @@ impl Data {
 
     /// The path of keys from the root to a table or array of tables, which
     /// must not be inside of an inline value.
-    fn path_of(&self, target: Id) -> Option<Vec<Box<str>>> {
+    pub(crate) fn path_of(&self, target: Id) -> Option<Vec<Box<str>>> {
         let root = Id::ROOT;
 
         if target == root {

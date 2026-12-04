@@ -1061,3 +1061,285 @@ fn implicit_table_crlf() {
         "[repo]\r\ny = 2\r\n\r\n# c\r\n[repo.a]\r\nx = 1\r\n",
     );
 }
+
+/// Every root or header table of the document, as item ids.
+fn header_tables(doc: &Document) -> Vec<toml::Id> {
+    fn walk(value: Value<'_>, out: &mut Vec<toml::Id>) {
+        match value.as_any() {
+            Any::Table(table) => {
+                out.push(table.id());
+
+                for (_, v) in table {
+                    walk(v, out);
+                }
+            }
+            Any::Array(array) => {
+                for v in array {
+                    walk(v, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(doc.as_ref(), &mut out);
+    out
+}
+
+/// Replacing the body of every table with its own text leaves the document
+/// unchanged.
+#[track_caller]
+fn body_identity(input: &str) {
+    let doc = toml::from_slice(input).unwrap();
+
+    for id in header_tables(&doc) {
+        let mut doc = doc.clone();
+        let Some(body) = doc.value(id).as_table().unwrap().body() else {
+            continue;
+        };
+
+        toml::from_slice(&body).unwrap();
+        let mut table = doc.value_mut(id).into_table_mut().unwrap();
+        table.replace_body(&body).unwrap();
+        assert_eq!(doc.to_string(), input, "body {body:?}");
+    }
+}
+
+#[track_caller]
+fn body_of(input: &str, path: &[&str]) -> Option<String> {
+    let mut doc = toml::from_slice(input).unwrap();
+    table(&mut doc, path).as_ref().body()
+}
+
+#[test]
+fn body_text() {
+    let input = "# root\na = 1 # a\n\n# About t.\n[t] # header\n# first\nb = 2\nc.d = 3\n\n[t.sub]\ne = 4\n\n[[t.arr]]\nf = 5\n\n# About u.\n[u]\ng = 6\n# trailing\n";
+
+    assert_eq!(body_of(input, &[]).as_deref(), Some("# root\na = 1 # a\n"));
+    assert_eq!(
+        body_of(input, &["t"]).as_deref(),
+        Some("# first\nb = 2\nc.d = 3\n\n[t.sub]\ne = 4\n\n[[t.arr]]\nf = 5\n")
+    );
+    assert_eq!(body_of(input, &["t", "sub"]).as_deref(), Some("e = 4\n"));
+    assert_eq!(
+        body_of(input, &["u"]).as_deref(),
+        Some("g = 6\n# trailing\n")
+    );
+    assert_eq!(body_of(input, &["t", "c"]), None);
+    assert_eq!(body_of("a = { b = 1 }\n", &["a"]), None);
+    assert_eq!(body_of("[a.b]\n", &["a"]), None);
+
+    // CRLF.
+    let input = "a = 1\r\n\r\n[t]\r\nb = 2 # b\r\n\r\n[t.s]\r\nc = 3\r\n";
+    assert_eq!(body_of(input, &[]).as_deref(), Some("a = 1\r\n"));
+    assert_eq!(
+        body_of(input, &["t"]).as_deref(),
+        Some("b = 2 # b\r\n\r\n[t.s]\r\nc = 3\r\n")
+    );
+
+    // A header at the end of the document, with and without a line ending.
+    assert_eq!(body_of("[t]", &["t"]).as_deref(), Some(""));
+    assert_eq!(body_of("[t] # c", &["t"]).as_deref(), Some(""));
+    assert_eq!(body_of("[t]\n", &["t"]).as_deref(), Some(""));
+    assert_eq!(body_of("[t]\na = 1", &["t"]).as_deref(), Some("a = 1"));
+
+    // Comments before the first header belong to it.
+    assert_eq!(body_of("# c\n[t]\n", &[]).as_deref(), Some(""));
+    assert_eq!(body_of("# c\n\n# t\n[t]\n", &[]).as_deref(), Some("# c\n"));
+    assert_eq!(
+        body_of("[t]\na = 1\n# end of t\n\n\n# u\n[u]\n", &["t"]).as_deref(),
+        Some("a = 1\n# end of t\n")
+    );
+    assert_eq!(
+        body_of("[t]\n# end of t\n\n[u]\n", &["t"]).as_deref(),
+        Some("# end of t\n")
+    );
+    assert_eq!(body_of("[t]\n\n# u\n[u]\n", &["t"]).as_deref(), Some(""));
+    assert_eq!(body_of("# c\n", &[]).as_deref(), Some("# c\n"));
+
+    // A sub-table after an unrelated table is not part of the body.
+    let input = "[t]\na = 1\n\n[u]\n\n[t.s]\nb = 2\n";
+    assert_eq!(body_of(input, &["t"]).as_deref(), Some("a = 1\n"));
+}
+
+#[test]
+fn body_identity_roundtrips() {
+    body_identity("");
+    body_identity("# only a comment");
+    body_identity("a = 1");
+    body_identity("[t]");
+    body_identity("[t] # c");
+    body_identity("# c\n[t]\n");
+    body_identity("# c\n\n# t\n[t]\n# end\n\n[u]");
+    body_identity("a = 1 # a\n\n# About t.\n[t] # header\n# first\nb = 2\nc.d = 3\n\n[t.sub]\ne = 4\n\n[[t.arr]]\nf = 5\n\n[[t.arr]]\n\n# About u.\n[u]\ng = 6\n# trailing\n");
+    body_identity("a = 1\r\n\r\n[t]\r\nb = 2 # b\r\n\r\n[t.s]\r\nc = 3\r\n# end");
+    body_identity("[[a]]\nx = 1\n[a.b]\ny = 2\n[[a]]\nx = 3\n");
+    body_identity("  [ t . 'q' ]  # c\n  a = 1\n\n  [ t . 'q' . s ]\n");
+    body_identity("[t]\na = 1\n\n[u]\n\n[t.s]\nb = 2\n");
+}
+
+#[track_caller]
+fn replace(input: &str, path: &[&str], text: &str, expected: &str) {
+    edit(
+        input,
+        |doc| {
+            let mut t = table(doc, path);
+            t.replace_body(text).unwrap();
+            assert_eq!(t.as_ref().body().as_deref(), Some(text));
+        },
+        expected,
+    );
+}
+
+#[test]
+fn replace_body() {
+    // Comments are kept around the header, and the new text is verbatim.
+    replace(
+        "# About t.\n[t] # header\na = 1 # a\n\n# About u.\n[u]\nb = 2\n",
+        &["t"],
+        "# New.\nx = 'y' # x\n\n[t.s]\nz = 1\n",
+        "# About t.\n[t] # header\n# New.\nx = 'y' # x\n\n[t.s]\nz = 1\n\n# About u.\n[u]\nb = 2\n",
+    );
+
+    // Sub-tables are replaced with the body.
+    replace(
+        "[t]\na = 1\n\n[t.s]\nb = 2\n\n[[t.arr]]\n\n[u]\n",
+        &["t"],
+        "c = 3\n",
+        "[t]\nc = 3\n\n[u]\n",
+    );
+
+    // Emptied.
+    replace(
+        "[t]\na = 1\n# c\n\n# u\n[u]\n",
+        &["t"],
+        "",
+        "[t]\n\n# u\n[u]\n",
+    );
+    replace("[t]\na = 1\n", &["t"], "", "[t]\n");
+
+    // A line ending is added where more follows.
+    edit(
+        "[t]\na = 1\n\n[u]\n",
+        |doc| table(doc, &["t"]).replace_body("b = 2").unwrap(),
+        "[t]\nb = 2\n\n[u]\n",
+    );
+
+    edit(
+        "[t]\r\na = 1\r\n\r\n[u]\r\n",
+        |doc| table(doc, &["t"]).replace_body("b = 2").unwrap(),
+        "[t]\r\nb = 2\r\n\r\n[u]\r\n",
+    );
+
+    // And before it if the header has none.
+    edit(
+        "[t] # c",
+        |doc| table(doc, &["t"]).replace_body("a = 1").unwrap(),
+        "[t] # c\na = 1",
+    );
+
+    edit(
+        "x = 1\r\n[t]",
+        |doc| table(doc, &["t"]).replace_body("a = 1\r\n").unwrap(),
+        "x = 1\r\n[t]\r\na = 1\r\n",
+    );
+
+    // CRLF bodies.
+    replace(
+        "[t]\r\na = 1\r\n\r\n[u]\r\n",
+        &["t"],
+        "# c\r\nb = 2\r\n",
+        "[t]\r\n# c\r\nb = 2\r\n\r\n[u]\r\n",
+    );
+
+    // The root.
+    replace(
+        "# c\na = 1\n\n# About t.\n[t]\n",
+        &[],
+        "# d\nb = 2\n",
+        "# d\nb = 2\n\n# About t.\n[t]\n",
+    );
+
+    replace(
+        "# About t.\n[t]\n",
+        &[],
+        "a = 1\n",
+        "a = 1\n# About t.\n[t]\n",
+    );
+    replace("# c\n", &[], "a = 1 # a\n", "a = 1 # a\n");
+
+    // An element of an array of tables.
+    edit(
+        "[[a]]\nx = 1\n\n[[a]]\nx = 2\n",
+        |doc| {
+            let a = root(doc)
+                .get_into_mut("a")
+                .unwrap()
+                .into_array_mut()
+                .unwrap();
+            let mut first = a.get_into_mut(0).unwrap().into_table_mut().unwrap();
+            first.replace_body("y = 3\n\n[a.s]\nz = 4\n").unwrap();
+            first.insert_i64("w", 5);
+        },
+        "[[a]]\ny = 3\nw = 5\n\n[a.s]\nz = 4\n\n[[a]]\nx = 2\n",
+    );
+
+    // A nested header table.
+    replace(
+        "[t]\na = 1\n\n[t.s] # s\nb = 2\n\n[t.u]\n",
+        &["t", "s"],
+        "c = 3\n",
+        "[t]\na = 1\n\n[t.s] # s\nc = 3\n\n[t.u]\n",
+    );
+}
+
+#[test]
+fn replace_body_errors() {
+    #[track_caller]
+    fn error(input: &str, path: &[&str], text: &str) -> (toml::ErrorKind, core::ops::Range<usize>) {
+        let mut doc = toml::from_slice(input).unwrap();
+        let error = table(&mut doc, path).replace_body(text).unwrap_err();
+        assert_eq!(doc.to_string(), input);
+        (error.kind().clone(), error.span())
+    }
+
+    let input = "[t]\na = 1\n\n[u]\n\n[t.s]\nb = 2\n";
+
+    assert_eq!(
+        error(input, &["t"], "a = ").0,
+        toml::ErrorKind::ExpectedValue
+    );
+    assert_eq!(
+        error(input, &["t"], "a = 1\n[u]\n"),
+        (toml::ErrorKind::OutsideTable, 6..9)
+    );
+    assert_eq!(
+        error(input, &["t"], "[t]\n").0,
+        toml::ErrorKind::OutsideTable
+    );
+    assert_eq!(
+        error(input, &["t"], "[[t]]\n").0,
+        toml::ErrorKind::OutsideTable
+    );
+    assert_eq!(
+        error(input, &["t"], "[t.s]\n").0,
+        toml::ErrorKind::DuplicateTable
+    );
+    assert_eq!(
+        error(input, &["t"], "s = 1\n").0,
+        toml::ErrorKind::NotATable
+    );
+    assert_eq!(
+        error("[t]\n[t.s.x]\n", &["t", "s"], "a = 1\n").0,
+        toml::ErrorKind::NoBody
+    );
+    assert_eq!(
+        error("t = { a = 1 }\n", &["t"], "b = 2\n").0,
+        toml::ErrorKind::NoBody
+    );
+    assert_eq!(
+        error("t.a = 1\n", &["t"], "b = 2\n").0,
+        toml::ErrorKind::NoBody
+    );
+}

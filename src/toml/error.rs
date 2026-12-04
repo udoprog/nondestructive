@@ -123,6 +123,16 @@ pub enum ErrorKind {
     DuplicateKey,
     /// A `[header]` defines a table which is already defined.
     DuplicateTable,
+    /// A table has no body of its own to replace, such as an inline table
+    /// or a table defined by dotted keys.
+    ///
+    /// See [`TableMut::replace_body`][crate::toml::TableMut::replace_body].
+    NoBody,
+    /// A `[header]` in the new body of a table is not of one of its
+    /// sub-tables.
+    ///
+    /// See [`TableMut::replace_body`][crate::toml::TableMut::replace_body].
+    OutsideTable,
 }
 
 impl fmt::Display for ErrorKind {
@@ -147,6 +157,8 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InvalidDatetime => "invalid date or time",
             ErrorKind::DuplicateKey => "key is already defined",
             ErrorKind::DuplicateTable => "table is already defined",
+            ErrorKind::NoBody => "table has no body of its own",
+            ErrorKind::OutsideTable => "header is not of a sub-table of the table",
         };
 
         f.write_str(s)

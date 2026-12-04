@@ -100,6 +100,12 @@ pub(crate) enum Item {
 }
 
 impl Item {
+    pub(crate) fn prefix(&self) -> &str {
+        match self {
+            Item::Table { prefix, .. } | Item::KeyValue { prefix, .. } => prefix,
+        }
+    }
+
     pub(crate) fn prefix_mut(&mut self) -> &mut Box<str> {
         match self {
             Item::Table { prefix, .. } | Item::KeyValue { prefix, .. } => prefix,
@@ -201,27 +207,34 @@ impl Data {
     /// Write the whole document.
     pub(crate) fn write_document(&self, out: &mut dyn fmt::Write) -> fmt::Result {
         for item in &self.items {
-            match item {
-                Item::Table { prefix, header, .. } => {
-                    out.write_str(prefix)?;
-                    out.write_str(header)?;
-                }
-                Item::KeyValue {
-                    prefix,
-                    key,
-                    eq,
-                    value,
-                    ..
-                } => {
-                    out.write_str(prefix)?;
-                    out.write_str(key)?;
-                    out.write_str(eq)?;
-                    self.write(*value, out)?;
-                }
-            }
+            self.write_item(item, out)?;
         }
 
         out.write_str(&self.suffix)
+    }
+
+    /// Write a top-level item with the trivia before it.
+    pub(crate) fn write_item(&self, item: &Item, out: &mut dyn fmt::Write) -> fmt::Result {
+        match item {
+            Item::Table { prefix, header, .. } => {
+                out.write_str(prefix)?;
+                out.write_str(header)?;
+            }
+            Item::KeyValue {
+                prefix,
+                key,
+                eq,
+                value,
+                ..
+            } => {
+                out.write_str(prefix)?;
+                out.write_str(key)?;
+                out.write_str(eq)?;
+                self.write(*value, out)?;
+            }
+        }
+
+        Ok(())
     }
 
     /// Write the source text of the given value.

@@ -81,6 +81,8 @@ mod parsing;
 
 mod edit;
 
+mod body;
+
 mod any;
 pub use self::any::Any;
 

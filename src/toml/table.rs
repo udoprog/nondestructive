@@ -2,6 +2,7 @@ use core::fmt;
 use core::slice;
 
 use alloc::boxed::Box;
+use alloc::string::String;
 
 use crate::toml::data::{Data, Id, Raw};
 use crate::toml::Value;
@@ -139,6 +140,69 @@ impl<'a> Table<'a> {
     #[must_use]
     pub fn contains_key(&self, key: &str) -> bool {
         self.get(key).is_some()
+    }
+
+    /// Render the body of the table as standalone TOML text.
+    ///
+    /// The body of a `[header]` table, or of an element of an array of
+    /// tables, is everything after the line of its header: its keys with
+    /// the comments and blank lines between them, and the sections of its
+    /// sub-tables which directly follow it. Sub-table headers keep their
+    /// absolute paths, such as `[t.sub]`, so the body reads exactly as it is
+    /// written in the document. The header line itself and the comments
+    /// before it are not part of the body, and neither are the comments
+    /// directly before the next header which is not of a sub-table, with no
+    /// blank line between them and it, together with the blank lines before
+    /// them. A sub-table written after an unrelated table is not part of the
+    /// body.
+    ///
+    /// The body of the root table is everything before the first header.
+    ///
+    /// Returns `None` for inline tables and tables defined through dotted
+    /// keys or sub-table headers, which have no body of their own.
+    ///
+    /// The body can be replaced with [`TableMut::replace_body`], and
+    /// replacing it with its unchanged text leaves the document as it was.
+    ///
+    /// [`TableMut::replace_body`]: crate::toml::TableMut::replace_body
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice(
+    ///     r##"
+    /// ## The root.
+    /// a = 1
+    ///
+    /// ## About t.
+    /// [t] # header
+    /// b = 2 # b
+    ///
+    /// [t.sub]
+    /// c = 3
+    ///
+    /// ## About u.
+    /// [u]
+    /// d = 4
+    /// "##,
+    /// )?;
+    ///
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// assert_eq!(root.body().as_deref(), Some("\n# The root.\na = 1\n"));
+    ///
+    /// let t = root.get("t").and_then(|v| v.as_table()).context("missing t")?;
+    /// assert_eq!(t.body().as_deref(), Some("b = 2 # b\n\n[t.sub]\nc = 3\n"));
+    ///
+    /// let u = root.get("u").and_then(|v| v.as_table()).context("missing u")?;
+    /// assert_eq!(u.body().as_deref(), Some("d = 4\n"));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn body(&self) -> Option<String> {
+        Some(self.data.body(self.id)?.as_str().into())
     }
 
     /// Iterate over the keys and values of the table, in the order they were
