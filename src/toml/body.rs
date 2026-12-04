@@ -164,12 +164,52 @@ impl Data {
                 .ok_or(Error::new(0..0, ErrorKind::NoBody))?,
         };
 
-        // The text must parse on its own, and only have headers of
-        // sub-tables.
-        let parsed = Parser::new(text).parse_document()?.into_data();
+        // The text must parse as TOML, and only have headers of
+        // sub-tables. A body may only parse after the header of its table,
+        // such as one with a key `a` of the table `[a.b]` and the header of
+        // the sub-table `[a.b.c]`, so that is tried when it does not.
+        let (parsed, skip, shift) = match Parser::new(text).parse_document() {
+            Ok(doc) => (doc.into_data(), 0, 0),
+            Err(error) => {
+                let header = body.header.and_then(|h| match self.items.get(h) {
+                    Some(Item::Table { header, .. }) => Some(header),
+                    _ => None,
+                });
+
+                let Some(header) = header else {
+                    return Err(error);
+                };
+
+                let mut lead = String::from(&**header);
+                lead.push_str(self.newline());
+                let n = lead.len();
+                lead.push_str(text);
+
+                match Parser::new(&lead).parse_document() {
+                    Ok(doc) => (doc.into_data(), 1, n),
+                    Err(error) => {
+                        let span = error.span();
+                        let map = |at: usize| at.saturating_sub(n).min(text.len());
+                        return Err(Error::new(
+                            map(span.start)..map(span.end),
+                            error.kind().clone(),
+                        ));
+                    }
+                }
+            }
+        };
+
+        // Offsets in the parsed text, which starts `shift` bytes before
+        // `text` when parsed after the header.
         let mut offset = 0usize;
 
-        for item in &parsed.items {
+        for item in parsed.items.iter().take(skip) {
+            let mut out = String::new();
+            let _ = parsed.write_item(item, &mut out);
+            offset = offset.saturating_add(out.len());
+        }
+
+        for item in parsed.items.iter().skip(skip) {
             if let Item::Table {
                 prefix,
                 header,
@@ -181,7 +221,7 @@ impl Data {
                     .is_some_and(|p| p.len() > path.len() && p.starts_with(&path));
 
                 if !inside {
-                    let start = offset.saturating_add(prefix.len());
+                    let start = offset.saturating_add(prefix.len()).saturating_sub(shift);
                     let end = start.saturating_add(header.len());
                     return Err(Error::new(start..end, ErrorKind::OutsideTable));
                 }

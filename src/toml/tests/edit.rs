@@ -1099,7 +1099,6 @@ fn body_identity(input: &str) {
             continue;
         };
 
-        toml::from_slice(&body).unwrap();
         let mut table = doc.value_mut(id).into_table_mut().unwrap();
         table.replace_body(&body).unwrap();
         assert_eq!(doc.to_string(), input, "body {body:?}");
@@ -1177,6 +1176,9 @@ fn body_identity_roundtrips() {
     body_identity("[[a]]\nx = 1\n[a.b]\ny = 2\n[[a]]\nx = 3\n");
     body_identity("  [ t . 'q' ]  # c\n  a = 1\n\n  [ t . 'q' . s ]\n");
     body_identity("[t]\na = 1\n\n[u]\n\n[t.s]\nb = 2\n");
+    // Bodies which only parse after the header of their table.
+    body_identity("[repo.\"~/a\"]\nurl = \"a\"\nrepo = 1\n\n[repo.\"~/a\".env]\nx = 1\n");
+    body_identity("[[a]]\na = 1\n[a.b]\nc = 2\n");
 }
 
 #[track_caller]
@@ -1251,6 +1253,14 @@ fn replace_body() {
         &["t"],
         "# c\r\nb = 2\r\n",
         "[t]\r\n# c\r\nb = 2\r\n\r\n[u]\r\n",
+    );
+
+    // A body which only parses after the header of its table.
+    replace(
+        "[repo.\"~/a\"]\nurl = \"a\"\nrepo = 1\n\n[repo.\"~/a\".env]\nx = 1\n\n[u]\n",
+        &["repo", "~/a"],
+        "repo = 2\n\n[repo.\"~/a\".env]\ny = 2\n",
+        "[repo.\"~/a\"]\nrepo = 2\n\n[repo.\"~/a\".env]\ny = 2\n\n[u]\n",
     );
 
     // The root.
@@ -1329,6 +1339,15 @@ fn replace_body_errors() {
     assert_eq!(
         error(input, &["t"], "s = 1\n").0,
         toml::ErrorKind::NotATable
+    );
+    // Spans are within the text when it is parsed after the header.
+    assert_eq!(
+        error("[a.b]\n", &["a", "b"], "a = 1\n[u]\n"),
+        (toml::ErrorKind::OutsideTable, 6..9)
+    );
+    assert_eq!(
+        error("[a.b]\n", &["a", "b"], "a = 1\n[a.b.c]\nx = \n").0,
+        toml::ErrorKind::ExpectedValue
     );
     assert_eq!(
         error("[t]\n[t.s.x]\n", &["t", "s"], "a = 1\n").0,
