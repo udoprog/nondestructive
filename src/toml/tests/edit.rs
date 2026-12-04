@@ -108,7 +108,14 @@ fn insert_into_root() {
     let insert = |doc: &mut Document| root(doc).insert_i64("c", 3);
 
     edit("", insert, "c = 3\n");
-    edit("\n# end\n", insert, "c = 3\n# end\n");
+    edit("\n# end\n", insert, "\n# end\nc = 3\n");
+    edit("# c\n", insert, "# c\nc = 3\n");
+    edit("# c", insert, "# c\nc = 3\n");
+    edit("# c\n\n", insert, "# c\n\nc = 3\n");
+    edit("\n", insert, "\nc = 3\n");
+    edit("# c\n  ", insert, "# c\nc = 3\n");
+    edit("  ", insert, "c = 3\n");
+    edit("# c\r\n", insert, "# c\r\nc = 3\r\n");
     edit("a = 1", insert, "a = 1\nc = 3");
     edit("a = 1 # one\n", insert, "a = 1 # one\nc = 3\n");
     edit("a = 1\r\n", insert, "a = 1\r\nc = 3\r\n");
@@ -426,6 +433,14 @@ fn insert_table() {
             root(doc).insert_table("t");
         },
         "[t]\n",
+    );
+
+    edit(
+        "# c\n",
+        |doc| {
+            root(doc).insert_table("t").insert_i64("b", 2);
+        },
+        "# c\n[t]\nb = 2\n",
     );
 
     edit(

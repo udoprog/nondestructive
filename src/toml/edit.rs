@@ -574,22 +574,37 @@ impl Data {
         if at == 0 {
             *item.prefix_mut() = Box::default();
 
-            match self.items.first_mut() {
-                Some(next) => {
-                    let mut prefix = String::from(nl);
+            if let Some(next) = self.items.first_mut() {
+                let mut prefix = String::from(nl);
 
-                    if matches!(next, Item::Table { .. }) {
-                        prefix.push_str(nl);
+                if matches!(next, Item::Table { .. }) {
+                    prefix.push_str(nl);
+                }
+
+                let next = next.prefix_mut();
+                prefix.push_str(next);
+                *next = prefix.into();
+            } else {
+                // Trivia of a document without items stays before the
+                // new line; a trailing blank partial line is dropped.
+                let suffix = core::mem::take(&mut self.suffix);
+
+                let kept = match suffix.rsplit_once('\n') {
+                    Some((head, tail)) if tail.trim_start_matches([' ', '\t']).is_empty() => {
+                        head.len().checked_add(1).and_then(|n| suffix.get(..n))
                     }
+                    None if suffix.trim_start_matches([' ', '\t']).is_empty() => Some(""),
+                    _ => None,
+                };
 
-                    let next = next.prefix_mut();
-                    prefix.push_str(next);
-                    *next = prefix.into();
+                let mut prefix = String::from(kept.unwrap_or(&suffix));
+
+                if !prefix.is_empty() && !prefix.ends_with('\n') {
+                    prefix.push_str(nl);
                 }
-                None if self.suffix.is_empty() => {
-                    self.suffix = nl.into();
-                }
-                None => {}
+
+                *item.prefix_mut() = prefix.into();
+                self.suffix = nl.into();
             }
         } else {
             let next = match self.items.get_mut(at) {
