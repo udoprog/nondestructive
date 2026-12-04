@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        feature: [ "std", "yaml", "serde", "serde-edits", "alloc", "default", "yaml,serde", "yaml,serde-edits", "musli02", "yaml,musli02" ]
+        feature: [ "std", "yaml", "serde", "serde-edits", "alloc", "default", "yaml,serde", "yaml,serde-edits", "musli02", "yaml,musli02", toml ]
     steps:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
