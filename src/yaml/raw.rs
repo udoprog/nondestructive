@@ -858,7 +858,7 @@ pub(crate) const TRUE: [&[u8]; 3] = [b"true", b"True", b"TRUE"];
 pub(crate) const FALSE: [&[u8]; 3] = [b"false", b"False", b"FALSE"];
 
 /// Whether a character can only be written escaped in a double-quoted string.
-fn needs_escape(c: char) -> bool {
+pub(crate) fn needs_escape(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}')
 }
 

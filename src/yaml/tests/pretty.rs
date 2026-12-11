@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use anyhow::Result;
 
-use crate::yaml::{self, Format, Layout};
+use crate::yaml::{self, Format, Layout, Quotes};
 
 #[track_caller]
 fn pretty(input: &str, format: &Format) -> String {
@@ -295,4 +295,95 @@ fn stream() -> Result<()> {
     stream.write_pretty_to(&mut bytes, &format)?;
     assert_eq!(output.as_bytes(), bytes);
     Ok(())
+}
+
+#[test]
+fn quotes_preserve() {
+    let input = "'a': plain\nb: 'single'\nc: \"double\"\n";
+
+    assert_eq!(Format::new(), Format::new().quotes(Quotes::Preserve));
+    assert_eq!(pretty(input, &Format::new()), input);
+}
+
+#[test]
+fn quotes_plain() {
+    let format = Format::new().quotes(Quotes::Plain);
+
+    let input = "'a': 'text'\n\"b\": \"two words\"\nc: \"it's\"\nd: 'héllo ✓'\n";
+    assert_eq!(
+        pretty(input, &format),
+        "a: text\nb: two words\nc: it's\nd: héllo ✓\n"
+    );
+
+    // Strings which would read back differently when plain stay quoted.
+    let input = "a: 'true'\nb: 'null'\nc: '123'\nd: '~'\ne: 'x: y'\nf: '- x'\ng: '#x'\nh: '&x'\ni: '*x'\nj: '!x'\nk: '?x'\nl: ''\nm: ' x'\nn: 'x #y'\n'1': o\n'true': p\n";
+    assert_eq!(pretty(input, &format), input);
+
+    // Single quotes where possible, double quotes for escapes.
+    let input = "a: \"'x\"\nb: \"line\\n\"\nc: 'tab\tx'\nd: \"\"\n";
+    assert_eq!(
+        pretty(input, &format),
+        "a: '''x'\nb: \"line\\n\"\nc: \"tab\\tx\"\nd: ''\n"
+    );
+
+    // Multiline flow scalars are written on one line.
+    let input = "a: \"one\n  two\"\nb: 'one\n\n  two'\nc: one\n  two\n";
+    assert_eq!(
+        pretty(input, &format),
+        "a: one two\nb: \"one\\ntwo\"\nc: one two\n"
+    );
+}
+
+#[test]
+fn quotes_plain_in_flow() {
+    let format = Format::new().quotes(Quotes::Plain).layout(Layout::Flow);
+
+    // Flow indicators need quotes inside a flow collection, but not outside.
+    let input = "a:\n  - 'x, y'\n  - \"[z]\"\n  - \"w\"\nb: 'x, y'\n";
+    assert_eq!(pretty(input, &format), "a: ['x, y', '[z]', w]\nb: x, y\n");
+
+    let input = "a:\n  - x, y\n  - {'k': 'v'}\n";
+    assert_eq!(pretty(input, &format), "a: ['x, y', {k: v}]\n");
+}
+
+#[test]
+fn quotes_single() {
+    let format = Format::new().quotes(Quotes::Single);
+
+    let input = "a: text\nb: \"it's\"\nc: \"line\\n\"\nd: ''\ne: \"héllo ✓\"\nf: \"\\u00e9\"\ng: \"\\0\"\nh: [\"x\", y]\n";
+    assert_eq!(
+        pretty(input, &format),
+        "'a': 'text'\n'b': 'it''s'\n'c': \"line\\n\"\n'd': ''\n'e': 'héllo ✓'\n'f': 'é'\n'g': \"\\0\"\n'h':\n  - 'x'\n  - 'y'\n"
+    );
+}
+
+#[test]
+fn quotes_double() {
+    let format = Format::new().quotes(Quotes::Double);
+
+    let input = "a: text\nb: 'it''s'\nc: 'back\\slash \"q\"'\nd: ''\ne: 'héllo ✓'\nf: \"\\x1b\"\n";
+    assert_eq!(
+        pretty(input, &format),
+        "\"a\": \"text\"\n\"b\": \"it's\"\n\"c\": \"back\\\\slash \\\"q\\\"\"\n\"d\": \"\"\n\"e\": \"héllo ✓\"\n\"f\": \"\\e\"\n"
+    );
+}
+
+#[test]
+fn quotes_keep_other_scalars() {
+    // Scalars which are not strings, keys which do not read as strings, keys
+    // with properties and block scalars keep their text under every option.
+    let input =
+        "1: a\ntrue: b\n~: c\nd: 1\ne: true\nf: ~\ng: |\n  text\nh: >-\n  folded\n&x i: j\n";
+
+    assert_eq!(pretty(input, &Format::new().quotes(Quotes::Plain)), input);
+
+    assert_eq!(
+        pretty(input, &Format::new().quotes(Quotes::Single)),
+        "1: 'a'\ntrue: 'b'\n~: 'c'\n'd': 1\n'e': true\n'f': ~\n'g': |\n  text\n'h': >-\n  folded\n&x i: 'j'\n"
+    );
+
+    assert_eq!(
+        pretty(input, &Format::new().quotes(Quotes::Double)),
+        "1: \"a\"\ntrue: \"b\"\n~: \"c\"\n\"d\": 1\n\"e\": true\n\"f\": ~\n\"g\": |\n  text\n\"h\": >-\n  folded\n&x i: \"j\"\n"
+    );
 }

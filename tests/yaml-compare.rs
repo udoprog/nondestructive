@@ -106,13 +106,20 @@ fn compare_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn formats() -> [yaml::Format; 5] {
+fn formats() -> [yaml::Format; 8] {
     [
         yaml::Format::new(),
         yaml::Format::new().indent(4),
         yaml::Format::new().indent(1).indent_sequences(false),
         yaml::Format::new().layout(yaml::Layout::Flow),
         yaml::Format::new().layout(yaml::Layout::Preserve).indent(3),
+        yaml::Format::new()
+            .quotes(yaml::Quotes::Plain)
+            .layout(yaml::Layout::Flow),
+        yaml::Format::new().quotes(yaml::Quotes::Single),
+        yaml::Format::new()
+            .quotes(yaml::Quotes::Double)
+            .layout(yaml::Layout::Preserve),
     ]
 }
 

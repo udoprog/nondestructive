@@ -39,10 +39,50 @@ pub enum Layout {
     Preserve,
 }
 
+/// How strings are quoted by pretty printing.
+///
+/// Block scalars such as `|` and `>` stay block scalars, and a string is never
+/// written in a way that reads back as a different value: a string such as
+/// `true` or `123` is quoted under every option, and a key or value which is
+/// written plain but would not read as a string, such as the key in `1: a`,
+/// keeps its text.
+///
+/// See [`Format::quotes`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Quotes {
+    /// Each string keeps the text it is written with.
+    #[default]
+    Preserve,
+    /// Strings are written plain where that reads back as the same string,
+    /// otherwise single-quoted, and double-quoted where they need escapes.
+    ///
+    /// ```yaml
+    /// a: text
+    /// b: 'true'
+    /// c: "line\n"
+    /// ```
+    Plain,
+    /// Strings are single-quoted, and double-quoted where they need escapes.
+    ///
+    /// ```yaml
+    /// a: 'text'
+    /// c: "line\n"
+    /// ```
+    Single,
+    /// Strings are double-quoted.
+    ///
+    /// ```yaml
+    /// a: "text"
+    /// ```
+    Double,
+}
+
 /// Options for pretty printing a YAML document.
 ///
 /// Pretty printing writes a document with a new layout while keeping its
-/// values, comments and the exact text of its scalars. See
+/// values and comments. Scalars keep their exact text unless [`Quotes`] asks
+/// for strings to be quoted differently. See
 /// [`Document::pretty`] and [`Document::write_pretty_to`].
 ///
 /// Some collections keep their style whatever the [`Layout`] asks for: empty
@@ -72,17 +112,19 @@ pub struct Format {
     indent: usize,
     layout: Layout,
     indent_sequences: bool,
+    quotes: Quotes,
 }
 
 impl Format {
-    /// Construct the default format: an indentation of 2, [`Layout::Block`]
-    /// and indented sequences.
+    /// Construct the default format: an indentation of 2, [`Layout::Block`],
+    /// indented sequences and [`Quotes::Preserve`].
     #[must_use]
     pub const fn new() -> Self {
         Self {
             indent: 2,
             layout: Layout::Block,
             indent_sequences: true,
+            quotes: Quotes::Preserve,
         }
     }
 
@@ -147,6 +189,31 @@ impl Format {
     #[must_use]
     pub const fn indent_sequences(mut self, indent_sequences: bool) -> Self {
         self.indent_sequences = indent_sequences;
+        self
+    }
+
+    /// Set how strings, including mapping keys, are quoted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml::{self, Format, Quotes};
+    ///
+    /// let doc = yaml::from_slice("\"a\": 'text'\nb: \"true\"\nc: \"it's\\n\"\n")?;
+    ///
+    /// let format = Format::new().quotes(Quotes::Plain);
+    /// assert_eq!(doc.pretty(&format).to_string(), "a: text\nb: 'true'\nc: \"it's\\n\"\n");
+    ///
+    /// let format = Format::new().quotes(Quotes::Single);
+    /// assert_eq!(doc.pretty(&format).to_string(), "'a': 'text'\n'b': 'true'\n'c': \"it's\\n\"\n");
+    ///
+    /// let format = Format::new().quotes(Quotes::Double);
+    /// assert_eq!(doc.pretty(&format).to_string(), "\"a\": \"text\"\n\"b\": \"true\"\n\"c\": \"it's\\n\"\n");
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub const fn quotes(mut self, quotes: Quotes) -> Self {
+        self.quotes = quotes;
         self
     }
 }
@@ -401,7 +468,7 @@ where
         match style {
             Style::Block => self.block(root, 0, false)?,
             Style::Empty => {}
-            Style::Flow => self.content(root, ROOT)?,
+            Style::Flow => self.content(root, ROOT, false)?,
         }
 
         self.finish(suffix)
@@ -573,7 +640,7 @@ where
             Raw::Null(..) | Raw::Boolean(..) | Raw::Number(..) | Raw::Alias(..) => true,
             Raw::String(string) => {
                 block_scalar(self.data, string).is_none()
-                    && is_flow_text(&self.scalar(string), false)
+                    && is_flow_text(&self.scalar(string, true), false)
             }
             Raw::Mapping(m) => {
                 if let raw::MappingKind::Inline { suffix, .. } = m.kind {
@@ -590,7 +657,7 @@ where
                             && !has_comment(self.data.str(it.separator_prefix))
                             && !has_comment(self.data.prefix(it.value))
                             && it.key_node.is_none()
-                            && is_flow_text(&self.scalar(&it.key), true)
+                            && is_flow_text(&self.scalar(&it.key, true), true)
                             && (matches!(self.data.raw(it.value), Raw::Null(Null::Empty))
                                 || self.flowable(it.value))
                     })
@@ -627,13 +694,21 @@ where
         };
 
         m.items.iter().all(|&item| {
-            let key = self.scalar(&self.data.mapping_item(item).key);
+            let key = self.scalar(&self.data.mapping_item(item).key, false);
             !key.contains(&NEWLINE) && !key.starts_with(b"?") && !key.starts_with(b"- ")
         })
     }
 
-    /// The text of a scalar string, which is not a block scalar.
-    fn scalar(&self, string: &'a raw::String) -> Cow<'a, [u8]> {
+    /// The text of a scalar string, which is not a block scalar, inside a flow
+    /// collection with `flow`.
+    fn scalar(&self, string: &'a raw::String, flow: bool) -> Cow<'a, [u8]> {
+        if let Some(kind) = self.requote(string, flow) {
+            let mut out = Vec::new();
+            // Writing to a vector never fails.
+            let _ = raw::String::new(kind, string.id, string.id).write_to(self.data, &mut out);
+            return Cow::Owned(out);
+        }
+
         match string.kind {
             RawStringKind::Bare => Cow::Borrowed(self.data.str(string.id)),
             RawStringKind::Original | RawStringKind::Multiline { .. } => {
@@ -646,6 +721,49 @@ where
                 Cow::Owned(out)
             }
         }
+    }
+
+    /// The kind to write `string` as under the format's [`Quotes`], or `None`
+    /// to keep its text.
+    fn requote(&self, string: &raw::String, flow: bool) -> Option<RawStringKind> {
+        if self.format.quotes == Quotes::Preserve {
+            return None;
+        }
+
+        let value = core::str::from_utf8(self.data.str(string.id)).ok()?;
+
+        // Only text which is known to be a quoted or plain string is
+        // rewritten. Anything else, such as a plain key which reads as a
+        // number, a key with properties or a block scalar, keeps its text.
+        let is_string = match string.kind {
+            RawStringKind::Single | RawStringKind::Double => true,
+            RawStringKind::Bare => raw::is_plain_safe(value, false),
+            RawStringKind::Original => {
+                let text = self.data.str(string.original).trim_ascii();
+
+                match text {
+                    [q @ (b'\'' | b'"'), .., end] => q == end,
+                    _ => {
+                        text.first() == value.as_bytes().first() && raw::is_plain_safe(value, false)
+                    }
+                }
+            }
+            RawStringKind::Multiline { .. } => false,
+        };
+
+        if !is_string {
+            return None;
+        }
+
+        let escape = value.chars().any(raw::needs_escape);
+
+        let kind = match self.format.quotes {
+            Quotes::Plain if raw::is_plain_safe(value, flow) => RawStringKind::Bare,
+            Quotes::Plain | Quotes::Single if !escape => RawStringKind::Single,
+            _ => RawStringKind::Double,
+        };
+
+        Some(kind)
     }
 
     /// Write the block collection `id` at `indent`. With `inline`, the
@@ -724,7 +842,7 @@ where
         indent: usize,
         original: Option<usize>,
     ) -> Result<bool, S::Error> {
-        let key = self.scalar(&item.key);
+        let key = self.scalar(&item.key, false);
 
         if item.key_node.is_none() || !key.starts_with(b"?") {
             self.write(&key)?;
@@ -812,7 +930,7 @@ where
             Raw::Null(Null::Keyword(string)) if data.str(*string).is_empty() => Style::Empty,
             Raw::String(string) if block_scalar(data, string).is_some() => {
                 self.write(&[SPACE])?;
-                return self.content(id, parent);
+                return self.content(id, parent, false);
             }
             _ => Style::Flow,
         };
@@ -831,7 +949,8 @@ where
                 if matches!(raw, Raw::Mapping(..) | Raw::Sequence(..)) {
                     self.flow(id, parent, position == Position::Flow)?;
                 } else {
-                    self.content(id, parent)?;
+                    let in_flow = matches!(position, Position::Flow | Position::FlowValue);
+                    self.content(id, parent, in_flow)?;
                 }
             }
             Style::Block => {
@@ -850,8 +969,9 @@ where
         Ok(())
     }
 
-    /// Write a node which is written in flow style.
-    fn content(&mut self, id: Id, parent: Parent) -> Result<(), S::Error> {
+    /// Write a node which is written in flow style, inside a flow collection
+    /// with `in_flow`.
+    fn content(&mut self, id: Id, parent: Parent, in_flow: bool) -> Result<(), S::Error> {
         let data = self.data;
 
         match data.raw(id) {
@@ -868,7 +988,7 @@ where
                 if let Some((header, body)) = block_scalar(data, string) {
                     self.block_scalar(string, header, body, parent)?;
                 } else {
-                    let text = self.scalar(string);
+                    let text = self.scalar(string, in_flow);
                     let indent = parent
                         .indent
                         .map_or(self.format.indent, |p| p.saturating_add(self.format.indent));
@@ -998,7 +1118,7 @@ where
                     }
 
                     let it = data.mapping_item(item);
-                    let key = self.scalar(&it.key);
+                    let key = self.scalar(&it.key, true);
                     self.write(&key)?;
 
                     if it.has_separator(data) {

@@ -62,8 +62,9 @@
 //! A document is written back exactly as it was parsed. To write it with a
 //! new layout instead, use [`Document::pretty`] or
 //! [`Document::write_pretty_to`] with a [`Format`], which sets the
-//! indentation and how collections are laid out. The document itself is left
-//! untouched, and so are its values, comments and the text of its scalars.
+//! indentation, how collections are laid out and how strings are quoted. The
+//! document itself is left untouched, and so are its values, comments and,
+//! unless asked to quote strings differently, the text of its scalars.
 //!
 //! ```
 //! use nondestructive::yaml::{self, Format, Layout};
@@ -126,7 +127,7 @@ mod stream;
 pub use self::stream::Stream;
 
 mod pretty;
-pub use self::pretty::{Format, Layout, Pretty};
+pub use self::pretty::{Format, Layout, Pretty, Quotes};
 
 mod raw;
 
