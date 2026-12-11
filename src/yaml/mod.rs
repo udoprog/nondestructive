@@ -57,6 +57,29 @@
 //!
 //! <br>
 //!
+//! ## Pretty printing
+//!
+//! A document is written back exactly as it was parsed. To write it with a
+//! new layout instead, use [`Document::pretty`] or
+//! [`Document::write_pretty_to`] with a [`Format`], which sets the
+//! indentation and how collections are laid out. The document itself is left
+//! untouched, and so are its values, comments and the text of its scalars.
+//!
+//! ```
+//! use nondestructive::yaml::{self, Format, Layout};
+//!
+//! let doc = yaml::from_slice("name:   example\ntags: [a, b] # Tags.\n")?;
+//!
+//! let format = Format::new().indent(4);
+//! assert_eq!(doc.pretty(&format).to_string(), "name: example\ntags:\n    - a\n    - b # Tags.\n");
+//!
+//! let format = Format::new().layout(Layout::Preserve);
+//! assert_eq!(doc.pretty(&format).to_string(), "name: example\ntags: [a, b] # Tags.\n");
+//! # Ok::<_, Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! <br>
+//!
 //! ## Serde support
 //!
 //! Serde is supported through the `serde`
@@ -101,6 +124,9 @@ pub use self::document::Document;
 
 mod stream;
 pub use self::stream::Stream;
+
+mod pretty;
+pub use self::pretty::{Format, Layout, Pretty};
 
 mod raw;
 

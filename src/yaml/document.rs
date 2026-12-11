@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::raw::{Null, Raw, NEWLINE};
-use crate::yaml::{Value, ValueMut};
+use crate::yaml::{Format, Pretty, Value, ValueMut};
 
 /// A whitespace preserving YAML document.
 ///
@@ -311,6 +311,61 @@ impl Document {
             .write_to(&self.data, &mut output, None)?;
         output.write_all(self.data.suffix())?;
         Ok(())
+    }
+
+    /// Pretty print the document with the given `format`.
+    ///
+    /// This writes the document with a new layout, while the document itself
+    /// is left as it is. Values and the exact text of scalars are kept, and so
+    /// are comments, which are moved along with the entries they belong to.
+    /// The text before and after the root value, such as a `---` marker, is
+    /// kept as written apart from trailing whitespace.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml::{self, Format};
+    ///
+    /// let doc = yaml::from_slice("# Settings.\nname:    \"example\"\ntags: [a,   b] # Two tags.\n")?;
+    ///
+    /// let format = Format::new();
+    ///
+    /// assert_eq!(
+    ///     doc.pretty(&format).to_string(),
+    ///     "# Settings.\nname: \"example\"\ntags:\n  - a\n  - b # Two tags.\n"
+    /// );
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn pretty<'a>(&'a self, format: &'a Format) -> Pretty<'a> {
+        Pretty::document(self, format)
+    }
+
+    /// Write the document pretty printed to the given `output`, see
+    /// [`Document::pretty`].
+    ///
+    /// # Errors
+    ///
+    /// Raises an I/O error if the underlying resource being written to raises
+    /// it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml::{self, Format};
+    ///
+    /// let doc = yaml::from_slice("a: {b: 1}\n")?;
+    ///
+    /// let mut out = Vec::new();
+    /// doc.write_pretty_to(&mut out, &Format::new().indent(4))?;
+    /// assert_eq!(out, b"a:\n    b: 1\n");
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn write_pretty_to<O>(&self, output: O, format: &Format) -> io::Result<()>
+    where
+        O: io::Write,
+    {
+        Pretty::document(self, format).write_to(output)
     }
 
     // Display helper for document.

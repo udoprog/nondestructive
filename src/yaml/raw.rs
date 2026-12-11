@@ -1038,7 +1038,7 @@ impl String {
         Ok(())
     }
 
-    fn write_to<O>(&self, data: &Data, o: &mut O) -> io::Result<()>
+    pub(crate) fn write_to<O>(&self, data: &Data, o: &mut O) -> io::Result<()>
     where
         O: ?Sized + io::Write,
     {
@@ -1373,7 +1373,7 @@ impl Mapping {
 
     /// Test if the mapping is written inside `{` and `}`. A pair which no
     /// longer has exactly one item gets them so that it stays one mapping.
-    fn has_braces(&self) -> bool {
+    pub(crate) fn has_braces(&self) -> bool {
         match self.kind {
             MappingKind::Mapping => false,
             MappingKind::Inline { .. } => true,
@@ -1499,7 +1499,7 @@ pub(crate) struct MappingItem {
 
 impl MappingItem {
     /// Test if the `:` separator is written.
-    fn has_separator(&self, data: &Data) -> bool {
+    pub(crate) fn has_separator(&self, data: &Data) -> bool {
         !self.key_only || !matches!(data.raw(self.value), Raw::Null(Null::Empty))
     }
 

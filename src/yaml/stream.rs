@@ -8,7 +8,7 @@ use bstr::BStr;
 #[cfg(feature = "serde-edits")]
 use serde::{Deserialize, Serialize};
 
-use crate::yaml::Document;
+use crate::yaml::{Document, Format, Pretty};
 
 /// A whitespace preserving stream of YAML documents, as parsed by
 /// [`stream_from_slice`][crate::yaml::stream_from_slice].
@@ -90,6 +90,41 @@ impl Stream {
     #[inline]
     pub fn documents_mut(&mut self) -> &mut [Document] {
         &mut self.documents
+    }
+
+    pub(crate) fn suffix_bytes(&self) -> &[u8] {
+        &self.suffix
+    }
+
+    /// Pretty print the stream, see [`Document::pretty`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml::{self, Format};
+    ///
+    /// let stream = yaml::stream_from_slice("--- {a: 1}\n--- [1, 2]\n")?;
+    /// let format = Format::new();
+    /// assert_eq!(stream.pretty(&format).to_string(), "---\na: 1\n---\n- 1\n- 2\n");
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn pretty<'a>(&'a self, format: &'a Format) -> Pretty<'a> {
+        Pretty::stream(self, format)
+    }
+
+    /// Write the stream pretty printed to the given `output`, see
+    /// [`Stream::pretty`].
+    ///
+    /// # Errors
+    ///
+    /// Raises an I/O error if the underlying resource being written to raises
+    /// it.
+    pub fn write_pretty_to<O>(&self, output: O, format: &Format) -> io::Result<()>
+    where
+        O: io::Write,
+    {
+        Pretty::stream(self, format).write_to(output)
     }
 
     /// Write the bytes of the stream to the given `output`.

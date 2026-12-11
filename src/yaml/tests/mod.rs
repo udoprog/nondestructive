@@ -11,6 +11,7 @@ mod mapping;
 mod multiline;
 mod null;
 mod number;
+mod pretty;
 mod sequence;
 mod serde;
 mod set_string;

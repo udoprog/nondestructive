@@ -1,0 +1,298 @@
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use anyhow::Result;
+
+use crate::yaml::{self, Format, Layout};
+
+#[track_caller]
+fn pretty(input: &str, format: &Format) -> String {
+    let doc = yaml::from_slice(input).expect("input should parse");
+    let output = doc.pretty(format).to_string();
+
+    let mut bytes = Vec::new();
+    doc.write_pretty_to(&mut bytes, format)
+        .expect("writing should work");
+    assert_eq!(
+        output.as_bytes(),
+        bytes,
+        "Display and write_pretty_to differ"
+    );
+
+    // The document itself is untouched.
+    assert_eq!(doc.to_string(), input);
+
+    // Pretty printing is idempotent.
+    let again = yaml::from_slice(&output).expect("output should parse");
+    assert_eq!(again.pretty(format).to_string(), output, "not idempotent");
+    output
+}
+
+#[test]
+fn defaults() {
+    assert_eq!(Format::new(), Format::default());
+
+    let input = "a:   1\nb:\n    c:  [1,2]\n    d:\n    -   x\n";
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "a: 1\nb:\n  c:\n    - 1\n    - 2\n  d:\n    - x\n"
+    );
+}
+
+#[test]
+fn indent() {
+    let input = "a:\n b:\n  - c: 1\n    d: 2\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().indent(4)),
+        "a:\n    b:\n        - c: 1\n          d: 2\n"
+    );
+
+    // An indentation of zero is taken as one.
+    assert_eq!(
+        pretty(input, &Format::new().indent(0)),
+        "a:\n b:\n  - c: 1\n    d: 2\n"
+    );
+}
+
+#[test]
+fn indent_sequences() {
+    let input = "a:\n  - 1\n  - b:\n      - 2\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().indent_sequences(false)),
+        "a:\n- 1\n- b:\n  - 2\n"
+    );
+
+    assert_eq!(
+        pretty(input, &Format::new().indent_sequences(true)),
+        "a:\n  - 1\n  - b:\n      - 2\n"
+    );
+}
+
+#[test]
+fn layout_block() {
+    let input = "a: {b: [1, 2], c: {}}\nd: [[x, y], {e: f}]\ng: []\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().layout(Layout::Block)),
+        "a:\n  b:\n    - 1\n    - 2\n  c: {}\nd:\n  - - x\n    - y\n  - e: f\ng: []\n"
+    );
+}
+
+#[test]
+fn layout_flow() {
+    let input = "a:\n  b:\n    - 1\n    - 2\n  c: x\nd:\n  - - y\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().layout(Layout::Flow)),
+        "a: {b: [1, 2], c: x}\nd: [[y]]\n"
+    );
+
+    // The root stays in block style.
+    assert_eq!(
+        pretty("[1, {a: b}]\n", &Format::new().layout(Layout::Flow)),
+        "- 1\n- {a: b}\n"
+    );
+
+    // Block scalars and scalars which would read differently in a flow
+    // collection keep theirs in block style.
+    assert_eq!(
+        pretty(
+            "a:\n  b: |\n    text\nc:\n  - x, y\n",
+            &Format::new().layout(Layout::Flow)
+        ),
+        "a:\n  b: |\n    text\nc:\n  - x, y\n"
+    );
+}
+
+#[test]
+fn layout_preserve() {
+    let input = "a:   [1,   2]\nb:\n    c: {d:   e}\n    f:\n    - g\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().layout(Layout::Preserve)),
+        "a: [1, 2]\nb:\n  c: {d: e}\n  f:\n    - g\n"
+    );
+}
+
+#[test]
+fn flow_pairs() {
+    let input = "- [a: 1, b]\n- {x, y: }\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().layout(Layout::Preserve)),
+        "- [a: 1, b]\n- {x, y: }\n"
+    );
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "- - a: 1\n  - b\n- x:\n  y:\n"
+    );
+}
+
+#[test]
+fn comments() {
+    let input = r"# Leading.
+a: 1 # Trailing.
+# Before b.
+b:
+    # Before c.
+    c: 2
+    d: # After d.
+        - 3 # After 3.
+        # Before 4.
+        - 4
+# Final.
+";
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        r"# Leading.
+a: 1 # Trailing.
+# Before b.
+b:
+  # Before c.
+  c: 2
+  d: # After d.
+    - 3 # After 3.
+    # Before 4.
+    - 4
+# Final.
+"
+    );
+}
+
+#[test]
+fn comments_keep_block_style() {
+    let input = "a: [1, # One.\n  2]\nb:\n  - 3 # Three.\n  - 4\nc:\n  # Before.\n  - 5\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().layout(Layout::Flow)),
+        "a:\n  - 1 # One.\n  - 2\nb:\n  - 3 # Three.\n  - 4\nc:\n  # Before.\n  - 5\n"
+    );
+}
+
+#[test]
+fn comment_before_value() {
+    let input = "a: # About a.\n  1\nb:\n- # About c.\n    c\n";
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "a: # About a.\n  1\nb:\n  - # About c.\n    c\n"
+    );
+}
+
+#[test]
+fn nested_and_empty() {
+    let input = "a:\n  b:\n    c:\n      d: []\n      e: {}\n      f:\n      g: ''\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().indent(3)),
+        "a:\n   b:\n      c:\n         d: []\n         e: {}\n         f:\n         g: ''\n"
+    );
+
+    assert_eq!(pretty("[]\n", &Format::new()), "[]\n");
+    assert_eq!(pretty("{}", &Format::new()), "{}");
+    assert_eq!(pretty("- \n-\n", &Format::new()), "-\n-\n");
+}
+
+#[test]
+fn scalars_keep_their_text() {
+    let input =
+        "a:   'single'\nb:  \"double\\n\"\nc:   0x1F\nd: ~\ne:   *anchor\nf:   plain\n  folded\n";
+
+    assert_eq!(
+        pretty(input, &Format::new().indent(4)),
+        "a: 'single'\nb: \"double\\n\"\nc: 0x1F\nd: ~\ne: *anchor\nf: plain\n    folded\n"
+    );
+}
+
+#[test]
+fn properties() {
+    let input = "a: &x !!map\n    b: &y [1, 2]\nc: !!str\n- &z\n  d: 1\n";
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "a: &x !!map\n  b: &y\n    - 1\n    - 2\nc: !!str\n  - &z\n    d: 1\n"
+    );
+}
+
+#[test]
+fn block_scalars() {
+    let input = "a:\n    b: |\n        one\n          two\n\n        three\n    c: >-\n        folded\n        text\n";
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "a:\n  b: |\n    one\n      two\n\n    three\n  c: >-\n    folded\n    text\n"
+    );
+
+    // An explicit indentation is kept relative to the parent.
+    let input = "a:\n    b: |2\n         more\n        indented\n";
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "a:\n  b: |2\n       more\n      indented\n"
+    );
+
+    // The empty lines a keeping block ends in are part of its value.
+    let input = "a:\n    - |+\n        text\n\n\n    - b\n";
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "a:\n  - |+\n    text\n\n\n  - b\n"
+    );
+}
+
+#[test]
+fn block_scalars_from_edits() -> Result<()> {
+    let mut doc = yaml::from_slice("a:\n    b: 1\n")?;
+
+    doc.as_mut()
+        .into_mapping_mut()
+        .and_then(|m| m.get_into_mut("a"))
+        .and_then(yaml::ValueMut::into_mapping_mut)
+        .and_then(|m| m.get_into_mut("b"))
+        .expect("missing a.b")
+        .set_block(["first", "second"], yaml::Block::Literal(yaml::Chomp::Clip));
+
+    assert_eq!(
+        doc.pretty(&Format::new()).to_string(),
+        "a:\n  b: |\n    first\n    second\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_keys() {
+    let input = "a:\n    ? b\n    : c\n    ? d\n";
+
+    assert_eq!(pretty(input, &Format::new()), "a:\n  ? b\n  : c\n  ? d\n");
+}
+
+#[test]
+fn document_prefix_and_suffix() {
+    let input = "%YAML 1.2   \n--- # Start.\n{a: 1}\n...   \n# End.\n\n\n";
+
+    assert_eq!(
+        pretty(input, &Format::new()),
+        "%YAML 1.2\n--- # Start.\na: 1\n...\n# End.\n"
+    );
+
+    assert_eq!(pretty("--- text", &Format::new()), "--- text");
+    assert_eq!(pretty("a: 1", &Format::new()), "a: 1");
+}
+
+#[test]
+fn stream() -> Result<()> {
+    let stream = yaml::stream_from_slice("--- {a: 1}\n---\n[1, 2]\n...\n# Done.\n")?;
+    let format = Format::new();
+
+    let output = stream.pretty(&format).to_string();
+    assert_eq!(output, "---\na: 1\n---\n- 1\n- 2\n...\n# Done.\n");
+
+    let mut bytes = Vec::new();
+    stream.write_pretty_to(&mut bytes, &format)?;
+    assert_eq!(output.as_bytes(), bytes);
+    Ok(())
+}

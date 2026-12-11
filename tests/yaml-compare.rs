@@ -17,12 +17,18 @@ fn compare_with_libyaml() -> Result<()> {
             .join("tests")
             .join("yaml");
 
+    let mut errors = Vec::new();
+
     for e in fs::read_dir(manifest_path)? {
         let e = e?;
         let path = e.path();
-        compare_path(&path).with_context(|| anyhow!("{}", path.display()))?;
+
+        if let Err(error) = compare_path(&path) {
+            errors.push(format!("{}: {error:?}", path.display()));
+        }
     }
 
+    ensure!(errors.is_empty(), "{}", errors.join("\n\n"));
     Ok(())
 }
 
@@ -88,6 +94,71 @@ fn compare_path(path: &Path) -> Result<()> {
 
     let mut trace = Trace::default();
     compare(&mut trace, &c, &reference)?;
+
+    for format in formats() {
+        compare_pretty(&document, &format, &reference)
+            .with_context(|| anyhow!("pretty printing with {format:?}"))?;
+    }
+
+    let mut output = Vec::new();
+    document.write_to(&mut output)?;
+    ensure!(output == input, "pretty printing changed the document");
+    Ok(())
+}
+
+fn formats() -> [yaml::Format; 5] {
+    [
+        yaml::Format::new(),
+        yaml::Format::new().indent(4),
+        yaml::Format::new().indent(1).indent_sequences(false),
+        yaml::Format::new().layout(yaml::Layout::Flow),
+        yaml::Format::new().layout(yaml::Layout::Preserve).indent(3),
+    ]
+}
+
+/// Pretty print `document`, which must read back as `reference` and print the
+/// same again.
+fn compare_pretty(
+    document: &yaml::Document,
+    format: &yaml::Format,
+    reference: &serde_yaml::Value,
+) -> Result<()> {
+    let mut pretty = Vec::new();
+    document.write_pretty_to(&mut pretty, format)?;
+
+    ensure!(
+        document.pretty(format).to_string().as_bytes() == pretty,
+        "Display and write_pretty_to differ"
+    );
+
+    let context = || anyhow!("output:\n{}", BStr::new(&pretty));
+
+    let reparsed: serde_yaml::Value = serde_yaml::from_slice(&pretty)
+        .context("serde_yaml failed to deserialize pretty output")
+        .with_context(context)?;
+
+    ensure!(
+        reparsed == *reference,
+        "serde_yaml reads the pretty output differently\n{}",
+        context()
+    );
+
+    let doc = yaml::from_slice(&pretty)
+        .context("nondestructive failed to deserialize pretty output")
+        .with_context(context)?;
+
+    compare(&mut Trace::default(), &doc.as_ref(), reference).with_context(context)?;
+
+    let mut again = Vec::new();
+    doc.write_pretty_to(&mut again, format)?;
+
+    ensure!(
+        again == pretty,
+        "pretty printing is not idempotent\nfirst:\n{}\nsecond:\n{}",
+        BStr::new(&pretty),
+        BStr::new(&again)
+    );
+
     Ok(())
 }
 
