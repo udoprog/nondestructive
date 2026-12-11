@@ -138,6 +138,10 @@ pub enum ErrorKind {
     ///
     /// See [`TableMut::insert_entry`][crate::toml::TableMut::insert_entry].
     InlineHeaders,
+    /// Text follows a value which should be all there is.
+    ///
+    /// See [`ValueMut::set_raw`][crate::toml::ValueMut::set_raw].
+    ExpectedEnd,
 }
 
 impl fmt::Display for ErrorKind {
@@ -167,6 +171,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InlineHeaders => {
                 "tables with headers cannot be inserted into an inline table"
             }
+            ErrorKind::ExpectedEnd => "expected the end of the value",
         };
 
         f.write_str(s)

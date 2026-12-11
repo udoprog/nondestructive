@@ -195,6 +195,17 @@ impl Data {
         self.values.get(id.index())
     }
 
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Drop the values added since the data had `len` values.
+    #[inline]
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.values.truncate(len);
+    }
+
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut Raw> {
         self.values.iter_mut()
     }

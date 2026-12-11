@@ -1,8 +1,9 @@
 use core::fmt;
 
-use crate::toml::data::{Data, Id, Raw};
+use crate::toml::data::{Data, Id, Raw, StringKind};
 use crate::toml::edit;
-use crate::toml::{AnyMut, ArrayMut, Datetime, TableMut, Value};
+use crate::toml::parsing::Parser;
+use crate::toml::{AnyMut, ArrayMut, Datetime, Error, TableMut, Value};
 
 /// A mutable value inside of a [`Document`].
 ///
@@ -244,6 +245,10 @@ impl<'a> ValueMut<'a> {
 
     /// Set the value to a basic string.
     ///
+    /// To keep how a string is written, such as a `"""` multi-line string,
+    /// use [`ValueMut::set_string_kind`] with its
+    /// [`Value::string_kind`].
+    ///
     /// # Examples
     ///
     /// ```
@@ -262,6 +267,101 @@ impl<'a> ValueMut<'a> {
     {
         let raw = edit::new_string(string.as_ref());
         self.id = self.data.set(self.id, raw);
+    }
+
+    /// Set the value to a string written as `kind`, returning the kind it
+    /// is written as.
+    ///
+    /// A string which a literal string cannot hold, such as one with a `'`
+    /// or a newline, is written as a basic string instead. One which a
+    /// multi-line literal string cannot hold, such as one with `'''`, is
+    /// written as a multi-line basic string. A multi-line string keeps the
+    /// newline after its opening quotes if the value had one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = \"\"\"\nold text\n\"\"\" # c\nb = 1\n")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// let kind = a.as_ref().string_kind().context("not a string")?;
+    /// assert_eq!(a.set_string_kind("new text\n", kind), kind);
+    /// assert_eq!(doc.to_string(), "a = \"\"\"\nnew text\n\"\"\" # c\nb = 1\n");
+    ///
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// assert_eq!(a.set_string_kind("it's", toml::StringKind::Literal), toml::StringKind::Basic);
+    /// assert_eq!(doc.to_string(), "a = \"it's\" # c\nb = 1\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn set_string_kind<S>(&mut self, string: S, kind: StringKind) -> StringKind
+    where
+        S: AsRef<str>,
+    {
+        let lead = match self.data.get(self.id) {
+            Some(Raw::String {
+                kind: StringKind::MultilineBasic | StringKind::MultilineLiteral,
+                raw,
+                ..
+            }) => match raw.get(3..) {
+                Some(rest) if rest.starts_with('\n') => Some("\n"),
+                Some(rest) if rest.starts_with("\r\n") => Some("\r\n"),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        let raw = edit::new_string_kind(string.as_ref(), kind, lead, self.data.newline());
+
+        let kind = match &raw {
+            Raw::String { kind, .. } => *kind,
+            _ => StringKind::Basic,
+        };
+
+        self.id = self.data.set(self.id, raw);
+        kind
+    }
+
+    /// Replace the value with the TOML value `text`, written as it is.
+    ///
+    /// `text` is exactly one value of any type, without whitespace or
+    /// comments around it. On errors the document is left unchanged.
+    ///
+    /// A table written with headers or dotted keys is replaced by a
+    /// key-value pair in its parent's section. The root table and the
+    /// tables of an array of tables are left unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Errors if `text` is not a single TOML value, with a span into `text`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1 # c\n")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// a.set_raw("{ b = [0x10, 'x'] }")?;
+    /// assert_eq!(doc.to_string(), "a = { b = [0x10, 'x'] } # c\n");
+    ///
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")).context("missing a")?;
+    /// let error = a.set_raw("1 2").unwrap_err();
+    /// assert_eq!(*error.kind(), toml::ErrorKind::ExpectedEnd);
+    /// assert_eq!(doc.to_string(), "a = { b = [0x10, 'x'] } # c\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn set_raw(&mut self, text: &str) -> Result<(), Error> {
+        let id = Parser::parse_value_into(text, self.data)?;
+
+        if let Some(raw) = self.data.get_mut(id) {
+            let raw = core::mem::replace(raw, Raw::Bool(false));
+            self.id = self.data.set(self.id, raw);
+        }
+
+        Ok(())
     }
 
     set! {

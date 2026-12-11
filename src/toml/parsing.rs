@@ -147,6 +147,33 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// Parse `input` as exactly one value, adding it to `data` and
+    /// returning its identifier. Nothing is added to `data` on errors.
+    pub(crate) fn parse_value_into(input: &'a str, data: &mut Data) -> Result<Id, Error> {
+        let len = data.len();
+
+        let mut parser = Self {
+            input,
+            pos: 0,
+            data: core::mem::take(data),
+            dotted: BTreeSet::new(),
+        };
+
+        let result = match parser.parse_value(0) {
+            Ok(id) if parser.peek().is_none() => Ok(id),
+            Ok(..) => Err(Error::new(parser.pos..input.len(), ErrorKind::ExpectedEnd)),
+            Err(error) => Err(error),
+        };
+
+        *data = parser.data;
+
+        if result.is_err() {
+            data.truncate(len);
+        }
+
+        result
+    }
+
     pub(crate) fn parse_document(mut self) -> Result<Document, Error> {
         let root = self.data.insert(Raw::Table {
             entries: Vec::new(),

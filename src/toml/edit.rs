@@ -330,6 +330,130 @@ fn basic_string(out: &mut String, s: &str) {
     out.push('"');
 }
 
+fn is_control(c: char) -> bool {
+    matches!(c, '\0'..='\x08' | '\x0a'..='\x1f' | '\x7f')
+}
+
+/// Write `s` as a literal string with its quotes, if it can be one.
+fn literal_string(out: &mut String, s: &str) -> bool {
+    if s.chars().any(|c| c == '\'' || is_control(c)) {
+        return false;
+    }
+
+    out.push('\'');
+    out.push_str(s);
+    out.push('\'');
+    true
+}
+
+/// The newline written right after the opening quotes of a multi-line
+/// string: `lead`, or `nl` if `s` starts with a newline the opening one
+/// would otherwise swallow.
+fn multiline_lead<'a>(s: &str, lead: Option<&'a str>, nl: &'a str) -> &'a str {
+    match lead {
+        Some(lead) => lead,
+        None if s.starts_with('\n') || s.starts_with("\r\n") => nl,
+        None => "",
+    }
+}
+
+/// Write `s` as a multi-line literal string with its quotes, if it can be
+/// one.
+fn multiline_literal_string(out: &mut String, s: &str, lead: &str) -> bool {
+    if s.contains("'''") {
+        return false;
+    }
+
+    let mut chars = s.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        let ok = match c {
+            '\n' => true,
+            '\r' => chars.peek() == Some(&'\n'),
+            c => !is_control(c),
+        };
+
+        if !ok {
+            return false;
+        }
+    }
+
+    // Up to two quotes before the closing ones are read as content.
+    out.push_str("'''");
+    out.push_str(lead);
+    out.push_str(s);
+    out.push_str("'''");
+    true
+}
+
+/// Write `s` as a multi-line basic string with its quotes.
+fn multiline_basic_string(out: &mut String, s: &str, lead: &str) {
+    out.push_str("\"\"\"");
+    out.push_str(lead);
+
+    // Every third quote in a row is escaped, so no run of quotes closes the
+    // string early and at most two come before the closing ones.
+    let mut quotes = 0u8;
+    let mut chars = s.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quotes < 2 => {
+                quotes = quotes.saturating_add(1);
+                out.push('"');
+                continue;
+            }
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push('\n'),
+            '\r' if chars.peek() == Some(&'\n') => out.push('\r'),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if is_control(c) => {
+                use core::fmt::Write;
+                _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+
+        quotes = 0;
+    }
+
+    out.push_str("\"\"\"");
+}
+
+/// A string written as `kind`, or as the nearest kind which can hold it: a
+/// basic string for a literal one and a multi-line basic string for a
+/// multi-line literal one. A multi-line string opens with the newline
+/// `lead`, as [`multiline_lead`] picks it.
+pub(crate) fn new_string_kind(value: &str, kind: StringKind, lead: Option<&str>, nl: &str) -> Raw {
+    let mut raw = String::new();
+
+    let kind = match kind {
+        StringKind::Literal if literal_string(&mut raw, value) => StringKind::Literal,
+        StringKind::MultilineLiteral
+            if multiline_literal_string(&mut raw, value, multiline_lead(value, lead, nl)) =>
+        {
+            StringKind::MultilineLiteral
+        }
+        StringKind::MultilineBasic | StringKind::MultilineLiteral => {
+            multiline_basic_string(&mut raw, value, multiline_lead(value, lead, nl));
+            StringKind::MultilineBasic
+        }
+        StringKind::Basic | StringKind::Literal => {
+            basic_string(&mut raw, value);
+            StringKind::Basic
+        }
+    };
+
+    Raw::String {
+        kind,
+        raw: raw.into(),
+        value: value.into(),
+    }
+}
+
 pub(crate) fn new_string(value: &str) -> Raw {
     let mut raw = String::new();
     basic_string(&mut raw, value);
