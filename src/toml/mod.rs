@@ -15,11 +15,16 @@
 //! table's other keys, in the same style, and comments and formatting
 //! elsewhere are kept.
 //!
+//! Where a value is written in the text of a document is given by
+//! [`Document::span`], and where a key is written by [`Table::key_span`].
+//!
 //! ## Specification compliance
 //!
-//! This module reads all of [TOML 1.0], but some invalid input is accepted,
-//! such as duplicate keys or tables and trailing commas or newlines in
-//! inline tables.
+//! This module reads all of [TOML 1.0] and rejects input which is not valid
+//! TOML 1.0, such as duplicate keys or tables. It is checked against every
+//! valid and invalid case of the [toml-test] suite. Additions of later TOML
+//! versions are rejected too, such as trailing commas or newlines in inline
+//! tables and times without seconds.
 //!
 //! An array of tables (`[[table]]`) is an [`Array`] of [`Table`]s. Dates and
 //! times are [`Datetime`]s, and their text as written is the [`Value`]'s
@@ -73,6 +78,7 @@
 //! ```
 //!
 //! [TOML 1.0]: https://toml.io/en/v1.0.0
+//! [toml-test]: https://github.com/toml-lang/toml-test
 
 #[cfg(test)]
 mod tests;
@@ -82,6 +88,8 @@ mod parsing;
 mod edit;
 
 mod body;
+
+mod span;
 
 mod entry;
 pub use self::entry::Entry;

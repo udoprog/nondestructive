@@ -1,4 +1,5 @@
 use core::fmt;
+use core::ops::Range;
 use core::slice;
 
 use alloc::boxed::Box;
@@ -60,6 +61,31 @@ impl<'a> Table<'a> {
     #[inline]
     pub fn id(&self) -> Id {
         self.id
+    }
+
+    /// Get the byte range of the table in the text of its document as it
+    /// is currently written.
+    ///
+    /// See [`Document::span`] for what a span covers.
+    ///
+    /// [`Document::span`]: crate::toml::Document::span
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("x = 1\n\n[a]\nb = 1 # b\n")?;
+    /// let text = doc.to_string();
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// assert_eq!(a.span().map(|s| &text[s]), Some("[a]\nb = 1"));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn span(&self) -> Option<Range<usize>> {
+        self.data.span(self.id)
     }
 
     /// Get the number of keys in the table.
@@ -140,6 +166,37 @@ impl<'a> Table<'a> {
     #[must_use]
     pub fn contains_key(&self, key: &str) -> bool {
         self.get(key).is_some()
+    }
+
+    /// Get the byte range of `key` as it is written for this table, in the
+    /// text of its document as it is currently written.
+    ///
+    /// The span covers the one segment of the key which names `key`, quotes
+    /// included: `b` in `a.b = 1` for the table `a`, or in the header
+    /// `[a.b]`. Where the key is written several times, such as by dotted
+    /// keys or the headers of an array of tables, the first is used.
+    ///
+    /// Returns `None` if the table has no such key.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a.\"b c\" = 1\nd = { e = 2 }\n")?;
+    /// let text = doc.to_string();
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_table()).context("missing a")?;
+    /// assert_eq!(a.key_span("b c").map(|s| &text[s]), Some("\"b c\""));
+    /// let d = root.get("d").and_then(|v| v.as_table()).context("missing d")?;
+    /// assert_eq!(d.key_span("e").map(|s| &text[s]), Some("e"));
+    /// assert_eq!(d.key_span("f"), None);
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn key_span(&self, key: &str) -> Option<Range<usize>> {
+        self.data.key_span(self.id, key)
     }
 
     /// Render the body of the table as standalone TOML text.

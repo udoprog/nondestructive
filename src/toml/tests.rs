@@ -1,5 +1,6 @@
 mod edit;
 mod set;
+mod span;
 
 use alloc::string::ToString;
 use alloc::vec::Vec;

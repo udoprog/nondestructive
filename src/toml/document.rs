@@ -1,4 +1,5 @@
 use core::fmt;
+use core::ops::Range;
 
 use std::io;
 
@@ -127,6 +128,56 @@ impl Document {
     #[inline]
     pub fn value(&self, id: Id) -> Value<'_> {
         Value::new(&self.data, id)
+    }
+
+    /// Get the byte range of the value with the given [`Id`] in the text of
+    /// the document as it is currently written, which for an unmodified
+    /// document is the text it was parsed from.
+    ///
+    /// * A value written as text, such as a string, an array or an inline
+    ///   table, spans its text. This includes values nested inside of arrays
+    ///   and inline tables.
+    /// * A `[header]` table, or a table in an array of tables, spans from its
+    ///   header to the end of the last key-value pair written after it,
+    ///   excluding sub-tables with headers of their own and trailing
+    ///   comments.
+    /// * An array of tables spans from the header of its first table to the
+    ///   end of its last.
+    /// * A table defined by dotted keys spans from the first to the end of
+    ///   the last of them, and a table only defined through the headers of
+    ///   its sub-tables, like `a` in `[a.b]`, spans those sub-tables.
+    /// * The root table spans the whole document.
+    ///
+    /// Returns `None` for an identifier which is not in the document, or a
+    /// table with nothing written for it.
+    ///
+    /// Spans are computed from the current text, so they follow edits. Each
+    /// call walks the document.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("[[refs]]\nurls = ['a', \"b\"] # c\n")?;
+    /// let text = doc.to_string();
+    ///
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let refs = root.get("refs").and_then(|v| v.as_array()).context("missing refs")?;
+    /// let row = refs.get(0).context("missing row")?;
+    /// let url = row.as_table().and_then(|t| t.get("urls")?.as_array()?.get(1)).context("missing url")?;
+    ///
+    /// let span = doc.span(url.id()).context("missing span")?;
+    /// assert_eq!(&text[span], "\"b\"");
+    ///
+    /// let span = doc.span(row.id()).context("missing span")?;
+    /// assert_eq!(&text[span], "[[refs]]\nurls = ['a', \"b\"]");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn span(&self, id: Id) -> Option<Range<usize>> {
+        self.data.span(id)
     }
 
     /// Write the document to the given [`io::Write`], reproducing parsed

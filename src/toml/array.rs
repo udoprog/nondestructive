@@ -1,4 +1,5 @@
 use core::fmt;
+use core::ops::Range;
 use core::slice;
 
 use crate::toml::data::{ArrayItem, Data, Id, Raw};
@@ -57,6 +58,31 @@ impl<'a> Array<'a> {
     #[inline]
     pub fn id(&self) -> Id {
         self.id
+    }
+
+    /// Get the byte range of the array in the text of its document as it
+    /// is currently written.
+    ///
+    /// See [`Document::span`] for what a span covers.
+    ///
+    /// [`Document::span`]: crate::toml::Document::span
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let doc = toml::from_slice("a = [ 1, 2 ] # a")?;
+    /// let text = doc.to_string();
+    /// let root = doc.as_ref().as_table().context("missing root")?;
+    /// let a = root.get("a").and_then(|v| v.as_array()).context("missing a")?;
+    /// assert_eq!(a.span().map(|s| &text[s]), Some("[ 1, 2 ]"));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn span(&self) -> Option<Range<usize>> {
+        self.data.span(self.id)
     }
 
     /// Get the number of values in the array.

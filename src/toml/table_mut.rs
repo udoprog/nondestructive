@@ -1,4 +1,5 @@
 use core::fmt;
+use core::ops::Range;
 
 use crate::toml::data::{Data, Id, Raw};
 use crate::toml::edit;
@@ -233,6 +234,31 @@ impl<'a> TableMut<'a> {
         K: AsRef<str>,
     {
         self.data.entry(self.id, key.as_ref()).is_some()
+    }
+
+    /// Get the byte range of `key` as it is written for this table, in the
+    /// text of its document as it is currently written.
+    ///
+    /// See [`Table::key_span`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("a = 1\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_i64("bc", 2);
+    /// assert_eq!(root.key_span("bc"), Some(6..8));
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    #[must_use]
+    pub fn key_span<K>(&self, key: K) -> Option<Range<usize>>
+    where
+        K: AsRef<str>,
+    {
+        self.data.key_span(self.id, key.as_ref())
     }
 
     /// Get the value of `key` mutably.
