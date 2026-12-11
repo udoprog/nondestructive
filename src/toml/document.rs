@@ -4,7 +4,7 @@ use core::ops::Range;
 use std::io;
 
 use crate::toml::data::{Data, Id};
-use crate::toml::{Value, ValueMut};
+use crate::toml::{Format, Pretty, Value, ValueMut};
 
 /// A whitespace and comment preserving TOML document.
 ///
@@ -42,6 +42,10 @@ impl Document {
 
     pub(crate) fn into_data(self) -> Data {
         self.data
+    }
+
+    pub(crate) fn data(&self) -> &Data {
+        &self.data
     }
 
     /// Get the root table of the document as a [`Value`].
@@ -216,6 +220,60 @@ impl Document {
         }
 
         Ok(())
+    }
+
+    /// Pretty print the document with the given `format`.
+    ///
+    /// This writes the document with a new layout, while the document itself
+    /// is left as it is. Values are kept, and so are comments, which stay on
+    /// the lines of the values and tables they belong to. See [`Format`] for
+    /// what is changed.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::toml::{self, Format};
+    ///
+    /// let doc = toml::from_slice("# Settings.\nname   =\"example\"\n[ deps ]\nserde={version='1.0',features=[\"derive\"]} # Serde.\n")?;
+    ///
+    /// let format = Format::new();
+    ///
+    /// assert_eq!(
+    ///     doc.pretty(&format).to_string(),
+    ///     "# Settings.\nname = \"example\"\n\n[deps]\nserde = { version = '1.0', features = [\"derive\"] } # Serde.\n"
+    /// );
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn pretty<'a>(&'a self, format: &'a Format) -> Pretty<'a> {
+        Pretty::new(self, format)
+    }
+
+    /// Write the document pretty printed to the given `output`, see
+    /// [`Document::pretty`].
+    ///
+    /// # Errors
+    ///
+    /// Raises an I/O error if the underlying resource being written to raises
+    /// it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::toml::{self, Format, Layout};
+    ///
+    /// let doc = toml::from_slice("a = [1,2]\n")?;
+    ///
+    /// let mut out = Vec::new();
+    /// doc.write_pretty_to(&mut out, &Format::new().indent(2).layout(Layout::Expanded))?;
+    /// assert_eq!(out, b"a = [\n  1,\n  2,\n]\n");
+    /// # Ok::<_, Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn write_pretty_to<O>(&self, output: O, format: &Format) -> io::Result<()>
+    where
+        O: io::Write,
+    {
+        Pretty::new(self, format).write_to(output)
     }
 
     fn write(&self, out: &mut dyn fmt::Write) -> fmt::Result {

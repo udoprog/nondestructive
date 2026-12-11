@@ -18,6 +18,28 @@
 //! Where a value is written in the text of a document is given by
 //! [`Document::span`], and where a key is written by [`Table::key_span`].
 //!
+//! ## Pretty printing
+//!
+//! A document is written back exactly as it was parsed. To write it with a
+//! new layout instead, use [`Document::pretty`] or
+//! [`Document::write_pretty_to`] with a [`Format`], which sets how arrays are
+//! laid out, how strings are quoted and the indentation. Spacing around keys
+//! and values and the empty lines between tables are normalised. The
+//! document itself is left untouched, and so are its values and comments.
+//!
+//! ```
+//! use nondestructive::toml::{self, Format, Layout};
+//!
+//! let doc = toml::from_slice("name='example'\ntags=[ 'a','b' ] # Tags.\n[dependencies]\n")?;
+//!
+//! let format = Format::new();
+//! assert_eq!(doc.pretty(&format).to_string(), "name = 'example'\ntags = ['a', 'b'] # Tags.\n\n[dependencies]\n");
+//!
+//! let format = Format::new().layout(Layout::Expanded);
+//! assert_eq!(doc.pretty(&format).to_string(), "name = 'example'\ntags = [\n    'a',\n    'b',\n] # Tags.\n\n[dependencies]\n");
+//! # Ok::<_, Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! ## Specification compliance
 //!
 //! This module reads all of [TOML 1.0] and rejects input which is not valid
@@ -114,6 +136,9 @@ pub use self::datetime::{Date, Datetime, Offset, Time};
 
 mod document;
 pub use self::document::Document;
+
+mod pretty;
+pub use self::pretty::{Format, Layout, Pretty, Quotes};
 
 mod error;
 pub use self::error::{Error, ErrorKind};

@@ -189,13 +189,17 @@ fn indent(prefix: &str) -> &str {
     prefix.rsplit_once('\n').map_or("", |(_, lead)| lead)
 }
 
-/// Format a key segment, bare if possible.
-fn format_segment(out: &mut String, segment: &str) {
-    if !segment.is_empty()
+/// Test if a key segment can be written bare.
+pub(crate) fn is_bare(segment: &str) -> bool {
+    !segment.is_empty()
         && segment
             .bytes()
             .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
-    {
+}
+
+/// Format a key segment, bare if possible.
+fn format_segment(out: &mut String, segment: &str) {
+    if is_bare(segment) {
         out.push_str(segment);
     } else {
         basic_string(out, segment);
@@ -307,7 +311,7 @@ pub(crate) fn format_path(path: &[Box<str>]) -> Box<str> {
 }
 
 /// Write `s` as a basic string with its quotes.
-fn basic_string(out: &mut String, s: &str) {
+pub(crate) fn basic_string(out: &mut String, s: &str) {
     out.push('"');
 
     for c in s.chars() {
@@ -335,7 +339,7 @@ fn is_control(c: char) -> bool {
 }
 
 /// Write `s` as a literal string with its quotes, if it can be one.
-fn literal_string(out: &mut String, s: &str) -> bool {
+pub(crate) fn literal_string(out: &mut String, s: &str) -> bool {
     if s.chars().any(|c| c == '\'' || is_control(c)) {
         return false;
     }
@@ -349,7 +353,7 @@ fn literal_string(out: &mut String, s: &str) -> bool {
 /// The newline written right after the opening quotes of a multi-line
 /// string: `lead`, or `nl` if `s` starts with a newline the opening one
 /// would otherwise swallow.
-fn multiline_lead<'a>(s: &str, lead: Option<&'a str>, nl: &'a str) -> &'a str {
+pub(crate) fn multiline_lead<'a>(s: &str, lead: Option<&'a str>, nl: &'a str) -> &'a str {
     match lead {
         Some(lead) => lead,
         None if s.starts_with('\n') || s.starts_with("\r\n") => nl,
@@ -359,7 +363,7 @@ fn multiline_lead<'a>(s: &str, lead: Option<&'a str>, nl: &'a str) -> &'a str {
 
 /// Write `s` as a multi-line literal string with its quotes, if it can be
 /// one.
-fn multiline_literal_string(out: &mut String, s: &str, lead: &str) -> bool {
+pub(crate) fn multiline_literal_string(out: &mut String, s: &str, lead: &str) -> bool {
     if s.contains("'''") {
         return false;
     }
@@ -387,7 +391,7 @@ fn multiline_literal_string(out: &mut String, s: &str, lead: &str) -> bool {
 }
 
 /// Write `s` as a multi-line basic string with its quotes.
-fn multiline_basic_string(out: &mut String, s: &str, lead: &str) {
+pub(crate) fn multiline_basic_string(out: &mut String, s: &str, lead: &str) {
     out.push_str("\"\"\"");
     out.push_str(lead);
 

@@ -174,6 +174,14 @@ impl<'a> Parser<'a> {
         result
     }
 
+    /// Decode a single key segment written as `raw`, such as `a` or
+    /// `"a b"`.
+    pub(crate) fn decode_key_segment(raw: &'a str) -> Option<Box<str>> {
+        let mut parser = Self::new(raw);
+        let segment = parser.parse_key_segment().ok()?;
+        parser.peek().is_none().then_some(segment)
+    }
+
     pub(crate) fn parse_document(mut self) -> Result<Document, Error> {
         let root = self.data.insert(Raw::Table {
             entries: Vec::new(),

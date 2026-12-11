@@ -14,6 +14,9 @@
 //! * `edit`: after inserting a key into every table, inserting a key at the
 //!   start and a table in the middle of every table, or removing the last key
 //!   of every table, the output does not parse back to the edited values.
+//! * `pretty`: pretty printed under several formats, the output does not
+//!   parse back to the same values, differs between `Display` and
+//!   `write_pretty_to`, or changes when it is pretty printed again.
 //!
 //! Failures that are known are listed in `tests/toml-test/known-failures.txt`
 //! as `<case> <check>` lines. The test fails when an unlisted check fails or
@@ -47,16 +50,18 @@ enum Check {
     Roundtrip,
     Json,
     Edit,
+    Pretty,
 }
 
 impl Check {
-    const ALL: [Check; 6] = [
+    const ALL: [Check; 7] = [
         Check::Error,
         Check::Parse,
         Check::Panic,
         Check::Roundtrip,
         Check::Json,
         Check::Edit,
+        Check::Pretty,
     ];
 
     fn name(self) -> &'static str {
@@ -67,6 +72,7 @@ impl Check {
             Check::Roundtrip => "roundtrip",
             Check::Json => "json",
             Check::Edit => "edit",
+            Check::Pretty => "pretty",
         }
     }
 
@@ -298,6 +304,7 @@ fn run_case(
         let json = fs::read(json)?;
         record(Check::Json, check_json(&doc, &json));
         record(Check::Edit, check_edit(&doc));
+        record(Check::Pretty, check_pretty(&doc));
     }
 
     Ok(())
@@ -371,6 +378,66 @@ fn check_edit(doc: &toml::Document) -> Result<(), String> {
         if !json_eq(&actual, &expected) {
             return Err(format!(
                 "{what}: output differs:\n expected: {expected}\n   actual: {actual}\n{output}"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn formats() -> [toml::Format; 5] {
+    use toml::{Format, Layout, Quotes};
+
+    [
+        Format::new(),
+        Format::new().layout(Layout::Inline).quotes(Quotes::Basic),
+        Format::new()
+            .layout(Layout::Expanded)
+            .quotes(Quotes::Literal)
+            .indent(2)
+            .indent_tables(true),
+        Format::new().quotes(Quotes::Literal).bare_keys(false),
+        Format::new()
+            .layout(Layout::Expanded)
+            .quotes(Quotes::Basic)
+            .indent(0),
+    ]
+}
+
+fn check_pretty(doc: &toml::Document) -> Result<(), String> {
+    let expected = to_json(&doc.as_ref())?;
+
+    for format in formats() {
+        let output = doc.pretty(&format).to_string();
+
+        let mut written = Vec::new();
+
+        if let Err(error) = doc.write_pretty_to(&mut written, &format) {
+            return Err(format!("{format:?}: write_pretty_to failed: {error}"));
+        }
+
+        if written != output.as_bytes() {
+            return Err(format!(
+                "{format:?}: write_pretty_to differs from Display:\n Display: {output:?}\n   write: {:?}",
+                written.as_bstr()
+            ));
+        }
+
+        let reparsed = toml::from_slice(&output)
+            .map_err(|e| format!("{format:?}: output does not parse: {e}\n{output}"))?;
+        let actual = to_json(&reparsed.as_ref())?;
+
+        if !json_eq(&actual, &expected) {
+            return Err(format!(
+                "{format:?}: output differs:\n expected: {expected}\n   actual: {actual}\n{output}"
+            ));
+        }
+
+        let again = reparsed.pretty(&format).to_string();
+
+        if again != output {
+            return Err(format!(
+                "{format:?}: not idempotent:\n  first: {output:?}\n second: {again:?}"
             ));
         }
     }
