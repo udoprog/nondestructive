@@ -3,6 +3,8 @@ use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use std::collections::HashMap;
+
 use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Item, Raw, StringKind, TableKind};
 use crate::toml::datetime;
 use crate::toml::{Document, Error, ErrorKind};
@@ -11,12 +13,17 @@ use crate::toml::{Document, Error, ErrorKind};
 /// are rejected rather than risking the stack.
 const MAX_DEPTH: usize = 128;
 
+/// Tables with more keys than this are searched through an index.
+const INDEX_LEN: usize = 128;
+
 pub(crate) struct Parser<'a> {
     input: &'a str,
     pos: usize,
     data: Data,
     /// Tables created by dotted keys, which only dotted keys may extend.
     dotted: BTreeSet<Id>,
+    /// The entries of each table with more than [`INDEX_LEN`] keys.
+    index: HashMap<Id, HashMap<Box<str>, Id>>,
 }
 
 struct Key {
@@ -31,6 +38,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             data: Data::default(),
             dotted: BTreeSet::new(),
+            index: HashMap::new(),
         }
     }
 
@@ -163,6 +171,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             data: core::mem::take(data),
             dotted: BTreeSet::new(),
+            index: HashMap::new(),
         };
 
         let result = match parser.parse_value(depth) {
@@ -295,12 +304,17 @@ impl<'a> Parser<'a> {
     }
 
     fn lookup(&self, table: Id, key: &str, start: usize) -> Result<Option<Id>, Error> {
-        match self.data.get(table) {
-            Some(Raw::Table { entries, .. }) => {
-                Ok(entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id))
+        let Some(Raw::Table { entries, .. }) = self.data.get(table) else {
+            return Err(self.error(start, ErrorKind::NotATable));
+        };
+
+        if entries.len() > INDEX_LEN {
+            if let Some(index) = self.index.get(&table) {
+                return Ok(index.get(key).copied());
             }
-            _ => Err(self.error(start, ErrorKind::NotATable)),
         }
+
+        Ok(entries.iter().find(|(k, _)| **k == *key).map(|&(_, id)| id))
     }
 
     /// Find or create the table `key` in `table`, as a parent in a table
@@ -368,7 +382,7 @@ impl<'a> Parser<'a> {
             self.dotted.insert(id);
         }
 
-        self.insert(table, key.into(), id, start)?;
+        self.push(table, key.into(), id, start)?;
         Ok((id, 1))
     }
 
@@ -382,7 +396,7 @@ impl<'a> Parser<'a> {
                 kind: TableKind::Header,
             });
 
-            self.insert(table, key.into(), id, start)?;
+            self.push(table, key.into(), id, start)?;
             return Ok(id);
         };
 
@@ -412,30 +426,39 @@ impl<'a> Parser<'a> {
     /// Move the implicit tables written as `path.rest` in `section` to the
     /// section of `table`, which now has a header, as `rest`.
     fn rehome(&mut self, section: Id, path: &[Box<str>], table: Id) {
-        for raw in self.data.values_mut() {
-            let Raw::Table {
-                kind:
-                    TableKind::Dotted {
-                        section: s,
-                        path: p,
-                        ..
-                    },
-                ..
-            } = raw
-            else {
-                continue;
+        // They are all below `table`, with only tables like them between.
+        let mut stack = alloc::vec![table];
+
+        while let Some(current) = stack.pop() {
+            let children = match self.data.get(current) {
+                Some(Raw::Table { entries, .. }) => entries.iter().map(|e| e.1).collect::<Vec<_>>(),
+                _ => continue,
             };
 
-            let Some(rest) = p.strip_prefix(path).filter(|rest| !rest.is_empty()) else {
-                continue;
-            };
+            for id in children {
+                let Some(Raw::Table {
+                    kind:
+                        TableKind::Dotted {
+                            section: s,
+                            path: p,
+                            ..
+                        },
+                    ..
+                }) = self.data.get_mut(id)
+                else {
+                    continue;
+                };
 
-            if *s != section {
-                continue;
+                if *s != section {
+                    continue;
+                }
+
+                if let Some(rest) = p.strip_prefix(path) {
+                    *p = rest.to_vec();
+                    *s = table;
+                    stack.push(id);
+                }
             }
-
-            *p = rest.to_vec();
-            *s = table;
         }
     }
 
@@ -451,7 +474,7 @@ impl<'a> Parser<'a> {
 
         let Some(existing) = existing else {
             let array = self.data.insert(Raw::TableArray(alloc::vec![id]));
-            self.insert(table, key.into(), array, start)?;
+            self.push(table, key.into(), array, start)?;
             return Ok(id);
         };
 
@@ -468,13 +491,17 @@ impl<'a> Parser<'a> {
         Ok(id)
     }
 
-    fn insert(&mut self, table: Id, key: Box<str>, value: Id, start: usize) -> Result<(), Error> {
+    /// Add `key` to `table`, which must not have it already.
+    fn push(&mut self, table: Id, key: Box<str>, value: Id, start: usize) -> Result<(), Error> {
         let Some(Raw::Table { entries, .. }) = self.data.get_mut(table) else {
             return Err(self.error(start, ErrorKind::NotATable));
         };
 
-        if entries.iter().any(|(k, _)| *k == key) {
-            return Err(self.error(start, ErrorKind::DuplicateKey));
+        if entries.len() >= INDEX_LEN {
+            self.index
+                .entry(table)
+                .or_insert_with(|| entries.iter().cloned().collect())
+                .insert(key.clone(), value);
         }
 
         entries.push((key, value));
@@ -508,7 +535,11 @@ impl<'a> Parser<'a> {
             (table, _) = self.descend(table, segment, start, false, section, rel)?;
         }
 
-        self.insert(table, last.clone(), value, start)?;
+        if self.lookup(table, last, start)?.is_some() {
+            return Err(self.error(start, ErrorKind::DuplicateKey));
+        }
+
+        self.push(table, last.clone(), value, start)?;
         Ok((key, eq, value))
     }
 

@@ -208,3 +208,67 @@ fn redefinitions() {
     roundtrip("a = { b.c = 1, b.d = 2 }\n");
     roundtrip("[[a]]\nb = 1\n[[a]]\nb = 2\n");
 }
+
+/// Tables with many keys are searched in another way than small ones.
+#[test]
+fn many_keys() {
+    let keys = |sep: &str| {
+        (0..300)
+            .map(|n| alloc::format!("k{n} = {n}"))
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+
+    let lines = keys("\n");
+
+    for n in [0, 127, 128, 129, 299] {
+        assert_eq!(
+            error(&alloc::format!("{lines}\nk{n} = 0")),
+            ErrorKind::DuplicateKey
+        );
+        assert_eq!(
+            error(&alloc::format!("{lines}\nk{n}.x = 0")),
+            ErrorKind::NotATable
+        );
+        assert_eq!(
+            error(&alloc::format!("{lines}\n[k{n}]")),
+            ErrorKind::NotATable
+        );
+        assert_eq!(
+            error(&alloc::format!("a = {{ {}, k{n} = 0 }}", keys(", "))),
+            ErrorKind::DuplicateKey
+        );
+    }
+
+    let doc = roundtrip(&alloc::format!(
+        "t.a = 1\n{lines}\nt.b = 2\n[[u]]\n[u.v]\n[t.c]\n{lines}\n[[u]]\n"
+    ));
+    let root = doc.as_ref().as_table().unwrap();
+    assert_eq!(root.len(), 302);
+    let names = root.iter().map(|(k, _)| k).collect::<Vec<_>>();
+    assert_eq!(names[..3], ["t", "k0", "k1"]);
+    assert_eq!(names[300..], ["k299", "u"]);
+    assert_eq!(root.get("k299").unwrap().as_i64(), Some(299));
+    let t = root.get("t").unwrap().as_table().unwrap();
+    assert_eq!(t.len(), 3);
+    assert_eq!(t.get("c").unwrap().as_table().unwrap().len(), 300);
+    assert_eq!(root.get("u").unwrap().as_array().unwrap().len(), 2);
+}
+
+/// Giving a table a header moves the tables written below it to its section.
+#[test]
+fn header_after_sub_tables() {
+    let mut doc = roundtrip("[a.b.c.d]\n[a.x]\n[a.b.y.z]\n[a]\n[a.b]\n");
+    let mut root = doc.as_mut().into_table_mut().unwrap();
+    let mut a = root.get_mut("a").unwrap().into_table_mut().unwrap();
+    a.insert_i64("n", 1);
+    let mut b = a.get_mut("b").unwrap().into_table_mut().unwrap();
+    b.insert_i64("n", 2);
+    let mut c = b.get_mut("c").unwrap().into_table_mut().unwrap();
+    c.insert_i64("n", 3);
+
+    assert_eq!(
+        doc.to_string(),
+        "[a.b.c]\nn = 3\n\n[a.b.c.d]\n[a.x]\n[a.b.y.z]\n[a]\nn = 1\n[a.b]\nn = 2\n"
+    );
+}
