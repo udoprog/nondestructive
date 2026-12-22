@@ -90,7 +90,38 @@ fn spacing() {
     );
     assert_eq!(pretty("a . b . c = 1\n", &format), "a.b.c = 1\n");
     assert_eq!(pretty("[ a . b ]\n[[ c ]]\n", &format), "[a.b]\n\n[[c]]\n");
-    assert_eq!(pretty("a = 1\r\nb = 2\r\n", &format), "a = 1\nb = 2\n");
+}
+
+#[test]
+fn line_endings() {
+    let input = "# Title.\r\na = 1 # one\r\n\r\n\r\nb = [ # list\r\n1,\r\n\r\n# two\r\n2]\r\n\
+                 [c]\r\ns = \"\"\"a\r\nb\"\"\"\r\nl = \'\'\'\r\nx\'\'\'\r\n# end\r\n";
+    let output = "# Title.\r\na = 1 # one\r\n\r\nb = [ # list\r\n    1,\r\n\r\n    # two\r\n    2,\r\n]\r\n\r\n\
+                  [c]\r\ns = \"\"\"a\r\nb\"\"\"\r\nl = \'\'\'\r\nx\'\'\'\r\n# end\r\n";
+    assert_eq!(pretty(input, &Format::new()), output);
+
+    for layout in [Layout::Preserve, Layout::Inline, Layout::Expanded] {
+        for quotes in [Quotes::Preserve, Quotes::Basic, Quotes::Literal] {
+            let format = Format::new().layout(layout).quotes(quotes);
+            let output = pretty(input, &format);
+            assert!(!output.replace("\r\n", "").contains('\n'), "{output:?}");
+
+            // Only the line endings differ from a document with LF.
+            let lf = pretty(&input.replace("\r\n", "\n"), &format);
+            assert_eq!(output.replace("\r\n", "\n"), lf);
+        }
+    }
+
+    // The first line decides, and strings keep their own line endings.
+    let format = Format::new();
+    assert_eq!(
+        pretty("a = 1\r\nb = 2\nc = \'\'\'x\ny\'\'\'\n", &format),
+        "a = 1\r\nb = 2\r\nc = \'\'\'x\ny\'\'\'\r\n"
+    );
+    assert_eq!(
+        pretty("a = \'\'\'x\r\ny\'\'\'\nb = 2\r\n", &format),
+        "a = \'\'\'x\r\ny\'\'\'\nb = 2\n"
+    );
 }
 
 #[test]

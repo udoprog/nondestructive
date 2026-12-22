@@ -83,6 +83,9 @@ pub enum Quotes {
 /// * Keeps the text of numbers, dates and times, and the text of strings
 ///   unless [`Format::quotes`] says otherwise. Multi-line strings stay
 ///   multi-line.
+/// * Ends lines the way the first line of the document ends which is not
+///   inside of a value, so a document with CRLF line endings keeps them.
+///   Line endings in multi-line strings are part of the value and are kept.
 ///
 /// The output parses to the same values as the document, and pretty
 /// printing it again gives the same output.
@@ -271,6 +274,7 @@ impl<'a> Pretty<'a> {
             data: self.document.data(),
             format: self.format,
             out: sink,
+            newline: self.document.data().newline(),
             scratch: String::new(),
         }
         .document()
@@ -462,6 +466,8 @@ struct Printer<'a, S> {
     data: &'a Data,
     format: &'a Format,
     out: S,
+    /// The line ending of the document.
+    newline: &'static str,
     /// A buffer for strings which are written with new quotes.
     scratch: String,
 }
@@ -527,7 +533,7 @@ where
         }
 
         if written {
-            self.out.write("\n")?;
+            self.out.write(self.newline)?;
         }
 
         Ok(())
@@ -541,7 +547,7 @@ where
                 self.out.write(comment)?;
             }
 
-            self.out.write("\n")?;
+            self.out.write(self.newline)?;
         }
 
         Ok(())
@@ -639,7 +645,7 @@ where
             }
         });
 
-        let lead = edit::multiline_lead(value, lead, "\n");
+        let lead = edit::multiline_lead(value, lead, self.newline);
 
         let quoted = match (self.format.quotes, kind) {
             (Quotes::Basic, StringKind::Literal) => {

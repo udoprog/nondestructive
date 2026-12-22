@@ -40,6 +40,52 @@ fn defaults() {
 }
 
 #[test]
+fn line_endings() {
+    let input = "# top\n---\na: {b: 1,   c: [1, 2]} # one\n\n# own line\nd:\n    - |\n     x\n      y\n\n\
+                 \u{20}   - >-\n     p\n     q\n    - |+\n     z\n\n    - \"m\n      n\"\ne: 'x\n\n  y'\n\
+                 f: p\n  q\n# end\n";
+    let crlf = input.replace('\n', "\r\n");
+
+    let strings = |input: &str| {
+        let doc = yaml::from_slice(input).unwrap();
+        let root = doc.as_ref().as_mapping().unwrap();
+        let mut out = root
+            .get("d")
+            .unwrap()
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect::<Vec<_>>();
+        out.push(root.get("e").unwrap().as_str().unwrap().to_string());
+        out.push(root.get("f").unwrap().as_str().unwrap().to_string());
+        out
+    };
+
+    for layout in [Layout::Block, Layout::Flow, Layout::Preserve] {
+        for quotes in [Quotes::Preserve, Quotes::Single, Quotes::Double] {
+            let format = Format::new().layout(layout).quotes(quotes);
+            let output = pretty(&crlf, &format);
+            assert!(!output.replace("\r\n", "").contains('\n'), "{output:?}");
+            assert_eq!(strings(&output), strings(input));
+
+            // Only the line endings differ from a document with LF.
+            assert_eq!(output.replace("\r\n", "\n"), pretty(input, &format));
+        }
+    }
+
+    let format = Format::new();
+    assert_eq!(pretty("a:   1\r\nb:   2\n", &format), "a: 1\r\nb: 2\r\n");
+    assert_eq!(pretty("a:   1\nb:   2\r\n", &format), "a: 1\nb: 2\n");
+
+    let stream = yaml::stream_from_slice("--- {a: 1}\r\n--- [1]\r\n...\r\n# end\r\n").unwrap();
+    assert_eq!(
+        stream.pretty(&format).to_string(),
+        "---\r\na: 1\r\n---\r\n- 1\r\n...\r\n# end\r\n"
+    );
+}
+
+#[test]
 fn indent() {
     let input = "a:\n b:\n  - c: 1\n    d: 2\n";
 

@@ -90,6 +90,9 @@ pub enum Quotes {
 /// comments or something that can only be written in block style, such as a
 /// block scalar, stays in block style.
 ///
+/// Every line ends the way the first line of the document or stream does, so
+/// a document with CRLF line endings keeps them.
+///
 /// # Examples
 ///
 /// ```
@@ -260,20 +263,39 @@ impl<'a> Pretty<'a> {
         self.render(&mut IoSink(output))
     }
 
+    /// The line ending of the first line.
+    fn newline(&self) -> &'static [u8] {
+        let mut first = FirstNewline::default();
+
+        // Fails once the line ending is found, to stop there.
+        let _ = match self.target {
+            Target::Document(document) => document.write_to(&mut first),
+            Target::Stream(stream) => stream.write_to(&mut first),
+        };
+
+        if first.crlf {
+            b"\r\n"
+        } else {
+            &[NEWLINE]
+        }
+    }
+
     fn render<S>(&self, sink: &mut S) -> Result<(), S::Error>
     where
         S: Sink,
     {
+        let newline = self.newline();
+
         match self.target {
-            Target::Document(document) => Printer::new(&document.data, self.format, sink)
+            Target::Document(document) => Printer::new(&document.data, self.format, newline, sink)
                 .document(document.root, document.data.suffix()),
             Target::Stream(stream) => {
                 for document in stream.documents() {
-                    Printer::new(&document.data, self.format, &mut *sink)
+                    Printer::new(&document.data, self.format, newline, &mut *sink)
                         .document(document.root, document.data.suffix())?;
                 }
 
-                write_trimmed(sink, stream.suffix_bytes())
+                write_trimmed(sink, stream.suffix_bytes(), newline)
             }
         }
     }
@@ -319,6 +341,33 @@ impl fmt::Debug for Pretty<'_> {
         f.debug_struct("Pretty")
             .field("format", &self.format)
             .finish_non_exhaustive()
+    }
+}
+
+/// Reads up to the first line ending written to it.
+#[derive(Default)]
+struct FirstNewline {
+    /// The last byte written is a carriage return.
+    cr: bool,
+    crlf: bool,
+}
+
+impl io::Write for FirstNewline {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for &b in bytes {
+            if b == NEWLINE {
+                self.crlf = self.cr;
+                return Err(io::Error::from(io::ErrorKind::Other));
+            }
+
+            self.cr = b == b'\r';
+        }
+
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -404,6 +453,8 @@ const ROOT: Parent = Parent {
 struct Printer<'a, S> {
     data: &'a Data,
     format: &'a Format,
+    /// The line ending to write.
+    newline: &'static [u8],
     out: S,
     /// Nothing has been written on the current line.
     line_start: bool,
@@ -420,10 +471,11 @@ impl<'a, S> Printer<'a, S>
 where
     S: Sink,
 {
-    fn new(data: &'a Data, format: &'a Format, out: S) -> Self {
+    fn new(data: &'a Data, format: &'a Format, newline: &'static [u8], out: S) -> Self {
         Self {
             data,
             format,
+            newline,
             out,
             line_start: true,
             trailing: None,
@@ -440,7 +492,7 @@ where
         // properties, is kept as written.
         for (n, line) in text.iter().enumerate() {
             if n > 0 {
-                self.write(&[NEWLINE])?;
+                self.write(self.newline)?;
             }
 
             self.write(line)?;
@@ -459,7 +511,7 @@ where
                     .is_some_and(|rest| rest.contains(&NEWLINE));
 
             if own_line {
-                self.write(&[NEWLINE])?;
+                self.write(self.newline)?;
             } else if !matches!(raw, Raw::Null(Null::Empty)) && style != Style::Empty {
                 self.write(&[SPACE])?;
             }
@@ -506,16 +558,16 @@ where
         }
 
         if !self.line_start {
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
         }
 
         for _ in 0..mem::take(&mut self.blanks) {
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
         }
 
         for comment in mem::take(&mut self.comments).into_iter().chain(rest) {
             self.write(comment)?;
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
         }
 
         Ok(())
@@ -577,17 +629,17 @@ where
         }
 
         if !self.line_start {
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
         }
 
         for _ in 0..mem::take(&mut self.blanks) {
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
         }
 
         for comment in mem::take(&mut self.comments) {
             self.spaces(indent)?;
             self.write(comment)?;
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
         }
 
         self.spaces(indent)
@@ -859,7 +911,7 @@ where
 
         for line in lines {
             if !trim(line).is_empty() {
-                self.write(&[NEWLINE])?;
+                self.write(self.newline)?;
                 self.shifted(line, original.unwrap_or(0), indent)?;
             }
         }
@@ -867,7 +919,7 @@ where
         let separator = item.has_separator(self.data);
 
         if separator {
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
             self.spaces(indent)?;
         }
 
@@ -1010,7 +1062,7 @@ where
         }
 
         for line in lines {
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
             let line = trim_start(line.strip_suffix(b"\r").unwrap_or(line));
 
             if !line.is_empty() {
@@ -1075,7 +1127,7 @@ where
         }
 
         for line in lines {
-            self.write(&[NEWLINE])?;
+            self.write(self.newline)?;
             self.shifted(line, from, to)?;
         }
 
@@ -1177,13 +1229,13 @@ where
 
 /// Write the text after the last document of a stream, without trailing
 /// whitespace on its lines.
-fn write_trimmed<S>(sink: &mut S, text: &[u8]) -> Result<(), S::Error>
+fn write_trimmed<S>(sink: &mut S, text: &[u8], newline: &[u8]) -> Result<(), S::Error>
 where
     S: Sink,
 {
     for line in trim_lines(text) {
         sink.write(line)?;
-        sink.write(&[NEWLINE])?;
+        sink.write(newline)?;
     }
 
     Ok(())
