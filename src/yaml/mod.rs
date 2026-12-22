@@ -13,9 +13,6 @@
 //! This parser does not strictly adhere to the [YAML specification].
 //!
 //! In particular:
-//! * We support any form of indentation, not just spaces.
-//! * Text after a block scalar header (`|` or `>`) on the same line is taken
-//!   as its first line.
 //! * Input is not required to be UTF-8. [`Document::write_to`] reproduces
 //!   the bytes exactly, but [`Display`][std::fmt::Display] replaces invalid
 //!   UTF-8 with `U+FFFD`, so `to_string()` is lossy for such documents (and
@@ -23,20 +20,20 @@
 //! * Anchors (`&a`) and tags (`!!str`, `!foo`) are read as node properties
 //!   but not interpreted: tags are not resolved and `%TAG` handles are not
 //!   expanded. Aliases (`*a`) are kept as aliases, see
-//!   [`Value::resolve_alias`]. Properties on a key and aliases used as keys
-//!   are kept in the key's text only.
+//!   [`Value::resolve_alias`].
 //! * [`from_slice`] reads a single document, so a second document is an
 //!   error. Use [`stream_from_slice`] for input with several. Directives such
 //!   as `%YAML 1.2` are kept verbatim but not interpreted.
-//! * Explicit `?` keys are not supported. They are an error in block
-//!   mappings, while in a flow mapping `{? a: 1}` has the key `"? a"`.
 //! * Duplicate keys in a mapping are not rejected.
 //! * Plain keys in block [Mappings][Mapping] can be anything on a single
 //!   line, the only requirement is that they are succeeded by a colon (`:`)
 //!   followed by whitespace. Quoted keys may be followed directly by a colon
 //!   in block mappings too, so `"a":1` is accepted.
-//! * Keys are always strings. A flow collection used as a key, such as
-//!   `[a, b]: c`, is read as the text of the collection.
+//! * Keys are looked up by their text, whatever their type. A collection used
+//!   as a key, such as `[a, b]: c`, has the text of the collection. In block
+//!   mappings, explicit `?` keys, aliases used as keys and keys with
+//!   properties are also available as values, see
+//!   [`Key::as_value`][mapping::Key::as_value].
 //! * [Sequences][Sequence] can also be anything, everything after the `-` is
 //!   used as a value.
 //! * Plain scalars resolve as in the YAML 1.2 core schema (`null`, `Null`,
@@ -51,7 +48,7 @@
 //! non-spec compliant YAML.
 //!
 //! If you want to ensure that valid YAML is produced, we recommend that you
-//! enable the `serde` feature and use a crate such [`serde-yaml`]. But keep in
+//! enable the `serde` feature and use a crate such as [`serde-yaml`]. But keep in
 //! mind that it will not preserve the original structure of the document. See
 //! the [`serde` module][serde] for how this is done.
 //!
@@ -83,8 +80,8 @@
 //!
 //! ## Serde support
 //!
-//! Serde is supported through the `serde`
-//! feature, see the [`serde` module][serde] for documentation.
+//! Serde is supported through the `serde` feature, see the
+//! [`serde` module][serde] for documentation.
 //!
 //! # Examples
 //!

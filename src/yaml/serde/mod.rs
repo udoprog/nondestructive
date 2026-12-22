@@ -1,13 +1,14 @@
 //! Serde support for YAML.
 //!
 //! There are two serde related features available in this crate:
-//! * `serde` which allows original serialization to happen.
-//! * `serde-edits` which allows a true representation of the current state of a
-//!   [`Document`] to happen, allowing for the saving of a snapshot of the
-//!   document to be later decoded.
+//! * `serde`, which serializes and deserializes the values in a document. This
+//!   module documents it.
+//! * `serde-edits`, which serializes a [`Document`] as a whole, formatting and
+//!   edits included, so that a snapshot of it can be restored later.
 //!
-//! By enabling the `serde` feature [`Value`] implements [`Serialize`] and
-//! [`IntoDeserializer`], allowing it to be used to deserialize into types.
+//! With the `serde` feature [`Value`] implements [`Serialize`], and both
+//! [`Value`] and `&Document` implement [`IntoDeserializer`], which is used to
+//! deserialize them into other types.
 //!
 //! [`Serialize`]: serde::Serialize
 //! [`IntoDeserializer`]: serde::de::IntoDeserializer
