@@ -335,6 +335,10 @@ impl<'a> ValueMut<'a> {
     /// # Errors
     ///
     /// Errors if `text` is not a single TOML value, with a span into `text`.
+    /// This includes [`ErrorKind::TooDeep`] if values in it would be nested
+    /// too deeply where it is placed.
+    ///
+    /// [`ErrorKind::TooDeep`]: crate::toml::ErrorKind::TooDeep
     ///
     /// # Examples
     ///
@@ -354,7 +358,8 @@ impl<'a> ValueMut<'a> {
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     pub fn set_raw(&mut self, text: &str) -> Result<(), Error> {
-        let id = Parser::parse_value_into(text, self.data)?;
+        let depth = self.data.depth_of(self.id);
+        let id = Parser::parse_value_into(text, self.data, depth)?;
 
         if let Some(raw) = self.data.get_mut(id) {
             let raw = core::mem::replace(raw, Raw::Bool(false));

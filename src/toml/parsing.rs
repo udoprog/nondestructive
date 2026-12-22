@@ -7,7 +7,8 @@ use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Item, Raw, StringKind, 
 use crate::toml::datetime;
 use crate::toml::{Document, Error, ErrorKind};
 
-/// Values nested deeper than this are rejected rather than risking the stack.
+/// Values inside of more tables and arrays than this, not counting the root,
+/// are rejected rather than risking the stack.
 const MAX_DEPTH: usize = 128;
 
 pub(crate) struct Parser<'a> {
@@ -147,9 +148,14 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Parse `input` as exactly one value, adding it to `data` and
-    /// returning its identifier. Nothing is added to `data` on errors.
-    pub(crate) fn parse_value_into(input: &'a str, data: &mut Data) -> Result<Id, Error> {
+    /// Parse `input` as exactly one value nested `depth` deep, adding it to
+    /// `data` and returning its identifier. Nothing is added to `data` on
+    /// errors.
+    pub(crate) fn parse_value_into(
+        input: &'a str,
+        data: &mut Data,
+        depth: usize,
+    ) -> Result<Id, Error> {
         let len = data.len();
 
         let mut parser = Self {
@@ -159,7 +165,7 @@ impl<'a> Parser<'a> {
             dotted: BTreeSet::new(),
         };
 
-        let result = match parser.parse_value(0) {
+        let result = match parser.parse_value(depth) {
             Ok(id) if parser.peek().is_none() => Ok(id),
             Ok(..) => Err(Error::new(parser.pos..input.len(), ErrorKind::ExpectedEnd)),
             Err(error) => Err(error),
@@ -188,6 +194,8 @@ impl<'a> Parser<'a> {
             kind: TableKind::Root,
         });
         let mut current = root;
+        // The depth of the values in `current`.
+        let mut current_depth = 0;
         let mut items = Vec::new();
 
         let suffix = loop {
@@ -202,7 +210,7 @@ impl<'a> Parser<'a> {
                     let array = self.peek_at(1) == Some(b'[');
                     self.bump(if array { 2 } else { 1 });
                     self.skip_ws();
-                    let key = self.parse_key()?;
+                    let key = self.parse_key(0)?;
                     self.skip_ws();
                     self.expect(b']', ErrorKind::ExpectedTableHeaderEnd)?;
 
@@ -217,9 +225,13 @@ impl<'a> Parser<'a> {
                     let mut table = root;
                     let mut section = root;
                     let mut rel = Vec::new();
+                    let mut depth = 0usize;
 
                     for segment in parents {
-                        table = self.descend(table, segment, start, true, section, &rel)?;
+                        let (next, levels) =
+                            self.descend(table, segment, start, true, section, &rel)?;
+                        table = next;
+                        depth = depth.saturating_add(levels);
 
                         if matches!(self.kind(table), Some(TableKind::Dotted { .. })) {
                             rel.push(segment.clone());
@@ -228,6 +240,18 @@ impl<'a> Parser<'a> {
                             rel.clear();
                         }
                     }
+
+                    if array {
+                        depth = depth.saturating_add(1);
+                    }
+
+                    // The key alone is within the limit, but the arrays of
+                    // tables it goes through count too.
+                    if depth > MAX_DEPTH {
+                        return Err(self.error(start, ErrorKind::TooDeep));
+                    }
+
+                    current_depth = depth.saturating_add(1);
 
                     current = if array {
                         self.push_table(table, last, start)?
@@ -242,7 +266,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 Some(_) => {
-                    let (key, eq, value) = self.parse_key_value(current, 0)?;
+                    let (key, eq, value) = self.parse_key_value(current, current_depth)?;
 
                     items.push(Item::KeyValue {
                         prefix,
@@ -286,6 +310,8 @@ impl<'a> Parser<'a> {
     /// last table of an array of tables. A dotted key may only descend into
     /// tables without a header of their own, which it then defines. A
     /// created table is dotted, written as `rel.key` in `section`.
+    ///
+    /// Returns the table with the number of levels it is below `table`.
     fn descend(
         &mut self,
         table: Id,
@@ -294,10 +320,10 @@ impl<'a> Parser<'a> {
         header: bool,
         section: Id,
         rel: &[Box<str>],
-    ) -> Result<Id, Error> {
+    ) -> Result<(Id, usize), Error> {
         if let Some(id) = self.lookup(table, key, start)? {
             let kind = match self.data.get(id) {
-                Some(Raw::Table { .. }) if header => return Ok(id),
+                Some(Raw::Table { .. }) if header => return Ok((id, 1)),
                 Some(Raw::Table {
                     kind: TableKind::Dotted { .. },
                     ..
@@ -311,10 +337,10 @@ impl<'a> Parser<'a> {
                     }
 
                     self.dotted.insert(id);
-                    return Ok(id);
+                    return Ok((id, 1));
                 }
                 Some(Raw::TableArray(tables)) if header => match tables.last() {
-                    Some(&last) => return Ok(last),
+                    Some(&last) => return Ok((last, 2)),
                     None => ErrorKind::NotATable,
                 },
                 Some(Raw::Table { .. } | Raw::TableArray(..) | Raw::InlineTable { .. }) => {
@@ -343,7 +369,7 @@ impl<'a> Parser<'a> {
         }
 
         self.insert(table, key.into(), id, start)?;
-        Ok(id)
+        Ok((id, 1))
     }
 
     /// Define the table `key` in `table` through a `[header]`. Only a table
@@ -456,10 +482,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse `key = value`, inserting the value into `table`, which is the
-    /// section the key-value pair is written in.
+    /// section the key-value pair is written in and whose values are nested
+    /// `depth` deep.
     fn parse_key_value(&mut self, table: Id, depth: usize) -> Result<(Key, Box<str>, Id), Error> {
         let start = self.pos;
-        let key = self.parse_key()?;
+        let key = self.parse_key(depth)?;
 
         let eq_start = self.pos;
         self.skip_ws();
@@ -467,31 +494,39 @@ impl<'a> Parser<'a> {
         self.skip_ws();
         let eq = self.slice(eq_start);
 
-        let value = self.parse_value(depth)?;
-
         let Some((last, parents)) = key.path.split_last() else {
             return Err(self.error(start, ErrorKind::ExpectedKey));
         };
+
+        let value = self.parse_value(depth.saturating_add(parents.len()))?;
 
         let section = table;
         let mut table = table;
 
         for (n, segment) in parents.iter().enumerate() {
             let rel = parents.get(..n).unwrap_or_default();
-            table = self.descend(table, segment, start, false, section, rel)?;
+            (table, _) = self.descend(table, segment, start, false, section, rel)?;
         }
 
         self.insert(table, last.clone(), value, start)?;
         Ok((key, eq, value))
     }
 
-    /// Parse a possibly dotted key.
-    fn parse_key(&mut self) -> Result<Key, Error> {
+    /// Parse a possibly dotted key, whose first segment is nested `depth`
+    /// deep and each one after it one deeper.
+    fn parse_key(&mut self, depth: usize) -> Result<Key, Error> {
         let start = self.pos;
         let mut path = Vec::new();
 
         loop {
-            path.push(self.parse_key_segment()?);
+            let segment_start = self.pos;
+            let segment = self.parse_key_segment()?;
+
+            if depth.saturating_add(path.len()) > MAX_DEPTH {
+                return Err(self.error(segment_start, ErrorKind::TooDeep));
+            }
+
+            path.push(segment);
 
             let save = self.pos;
             self.skip_ws();

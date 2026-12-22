@@ -18,6 +18,16 @@
 //! Where a value is written in the text of a document is given by
 //! [`Document::span`], and where a key is written by [`Table::key_span`].
 //!
+//! ## Nesting
+//!
+//! A value may be inside of at most 128 tables and arrays, not counting the
+//! root table. This includes the tables made by dotted keys and headers: the
+//! `1` in `a.b = [1]` is inside of the table `a` and an array. Input nested deeper is rejected
+//! with [`ErrorKind::TooDeep`], and so are edits which parse text, such as
+//! [`ValueMut::set_raw`] and [`TableMut::insert_entry`]. Other edits, such as
+//! [`ArrayMut::push_array`], keep working past the limit, but the document
+//! they write is not parsed again.
+//!
 //! ## Pretty printing
 //!
 //! A document is written back exactly as it was parsed. To write it with a
@@ -165,7 +175,8 @@ pub mod iter {
 ///
 /// # Errors
 ///
-/// Errors if the input is not TOML this module can read.
+/// Errors if the input is not TOML this module can read, such as values
+/// nested deeper than the limit of 128, see [`ErrorKind::TooDeep`].
 ///
 /// # Examples
 ///

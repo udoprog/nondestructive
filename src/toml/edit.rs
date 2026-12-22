@@ -767,6 +767,37 @@ impl Data {
         None
     }
 
+    /// The number of tables and arrays `id` is inside of, not counting the
+    /// root, or 0 if it is not in the document.
+    pub(crate) fn depth_of(&self, id: Id) -> usize {
+        // Tables and arrays, with the depth of the values in them.
+        let mut stack = alloc::vec![(Id::ROOT, 0usize)];
+
+        while let Some((current, depth)) = stack.pop() {
+            let below = depth.saturating_add(1);
+            let start = stack.len();
+
+            match self.get(current) {
+                Some(Raw::Table { entries, .. }) => {
+                    stack.extend(entries.iter().map(|e| (e.1, below)));
+                }
+                Some(Raw::TableArray(tables)) => stack.extend(tables.iter().map(|t| (*t, below))),
+                Some(Raw::Array { items, .. }) => {
+                    stack.extend(items.iter().map(|i| (i.value, below)));
+                }
+                // The logical table of an inline table is the same level.
+                Some(Raw::InlineTable { table, .. }) => stack.push((*table, depth)),
+                _ => {}
+            }
+
+            if stack.iter().skip(start).any(|(child, _)| *child == id) {
+                return depth;
+            }
+        }
+
+        0
+    }
+
     /// Attach a dotted table to the tables along its path again, after it
     /// was removed for being empty. Fails without changing anything if
     /// something else has taken its place, or if any table is no longer in

@@ -1,3 +1,4 @@
+mod depth;
 mod edit;
 mod pretty;
 mod random;

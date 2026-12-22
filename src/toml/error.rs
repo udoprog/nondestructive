@@ -113,7 +113,11 @@ pub enum ErrorKind {
     /// A key is defined as a table, but already holds a value which is not a
     /// table.
     NotATable,
-    /// Values nested too deeply.
+    /// Values nested too deeply: a value may be inside of at most 128 tables
+    /// and arrays, not counting the root table.
+    ///
+    /// The tables made by dotted keys and by `[header]`s count, and so do
+    /// arrays of tables.
     TooDeep,
     /// An invalid date or time.
     InvalidDatetime,
