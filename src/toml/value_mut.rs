@@ -375,7 +375,7 @@ impl<'a> ValueMut<'a> {
     }
 
     set! {
-        /// Set the value to a 8-bit signed integer.
+        /// Set the value to an 8-bit signed integer.
         set_i8, i8, edit::new_int, "-2", "-2"
     }
 
@@ -390,7 +390,7 @@ impl<'a> ValueMut<'a> {
     }
 
     set! {
-        /// Set the value to a 8-bit unsigned integer.
+        /// Set the value to an 8-bit unsigned integer.
         set_u8, u8, edit::new_int, "2", "2"
     }
 

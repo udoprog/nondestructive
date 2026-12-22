@@ -643,7 +643,7 @@ impl<'a> TableMut<'a> {
     }
 
     insert! {
-        /// Insert a 8-bit signed integer.
+        /// Insert an 8-bit signed integer.
         insert_i8, insert_i8_at, i8, edit::new_int, "-2", "-2"
     }
 
@@ -658,7 +658,7 @@ impl<'a> TableMut<'a> {
     }
 
     insert! {
-        /// Insert a 8-bit unsigned integer.
+        /// Insert an 8-bit unsigned integer.
         insert_u8, insert_u8_at, u8, edit::new_int, "2", "2"
     }
 

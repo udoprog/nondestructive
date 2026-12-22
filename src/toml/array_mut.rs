@@ -322,7 +322,7 @@ impl<'a> ArrayMut<'a> {
     }
 
     push! {
-        /// Push a 8-bit signed integer.
+        /// Push an 8-bit signed integer.
         push_i8, insert_i8, i8, edit::new_int, "-2", "-2"
     }
 
@@ -337,7 +337,7 @@ impl<'a> ArrayMut<'a> {
     }
 
     push! {
-        /// Push a 8-bit unsigned integer.
+        /// Push an 8-bit unsigned integer.
         push_u8, insert_u8, u8, edit::new_int, "2", "2"
     }
 
