@@ -1,5 +1,6 @@
 mod edit;
 mod pretty;
+mod random;
 mod set;
 mod span;
 
