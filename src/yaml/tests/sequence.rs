@@ -222,6 +222,47 @@ fn insert_flow_multiline() -> Result<()> {
     Ok(())
 }
 
+/// Only the spacing of a neighbour is copied, not its anchor, tag or comment.
+#[test]
+fn separator_from_neighbour() -> Result<()> {
+    for (input, pushed, inserted) in [
+        ("- &a 1\n", "- &a 1\n- 2\n", "- 2\n- &a 1\n"),
+        ("- !!str 1\n", "- !!str 1\n- 2\n", "- 2\n- !!str 1\n"),
+        ("-   &a !t 1\n", "-   &a !t 1\n-   2\n", "-   2\n-   &a !t 1\n"),
+        ("-   1\n", "-   1\n-   2\n", "-   2\n-   1\n"),
+        ("- # note\n  1\n", "- # note\n  1\n- 2\n", "- 2\n- # note\n  1\n"),
+        ("-\n  1\n", "-\n  1\n- 2\n", "- 2\n-\n  1\n"),
+        ("- &a\n", "- &a\n- 2\n", "- 2\n- &a\n"),
+        ("[&a 1]", "[&a 1, 2]", "[2, &a 1]"),
+        ("[!!str 1]", "[!!str 1, 2]", "[2, !!str 1]"),
+        ("[&a # note\n 1]", "[&a # note\n 1, 2]", "[2, &a # note\n 1]"),
+    ] {
+        let mut doc = yaml::from_slice(input)?;
+        let mut root = doc.as_mut().into_sequence_mut().context("not a sequence")?;
+        root.push_u32(2);
+        assert_eq!(doc.to_string(), pushed, "push into {input:?}");
+
+        let doc = yaml::from_slice(pushed)?;
+        let root = doc.as_ref().as_sequence().context("not a sequence")?;
+        let value = root.get(1).context("missing item")?;
+        assert_eq!((value.as_u32(), root.len()), (Some(2), 2), "{pushed:?}");
+        assert!(value.anchor().is_none() && value.tag().is_none());
+
+        let mut doc = yaml::from_slice(input)?;
+        let mut root = doc.as_mut().into_sequence_mut().context("not a sequence")?;
+        root.insert_u32(0, 2);
+        assert_eq!(doc.to_string(), inserted, "insert into {input:?}");
+
+        let doc = yaml::from_slice(inserted)?;
+        let root = doc.as_ref().as_sequence().context("not a sequence")?;
+        let value = root.get(0).context("missing item")?;
+        assert_eq!((value.as_u32(), root.len()), (Some(2), 2), "{inserted:?}");
+        assert!(value.anchor().is_none() && value.tag().is_none());
+    }
+
+    Ok(())
+}
+
 /// An index past the end appends instead of panicking.
 #[test]
 fn insert_out_of_bounds() -> Result<()> {

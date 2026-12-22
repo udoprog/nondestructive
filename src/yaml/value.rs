@@ -90,10 +90,11 @@ pub enum Block {
 pub enum Separator<'a> {
     /// Automatically figure out which separator to use.
     ///
-    /// In a mapping this is `" "`. In a sequence it is copied from a
-    /// neighbouring item: the last one when pushing, and the one at the index
-    /// when inserting. Without a neighbour it is `" "` in a block sequence and
-    /// nothing in a flow sequence.
+    /// In a mapping this is `" "`. In a sequence it is the spacing before the
+    /// value of a neighbouring item, without any anchor, tag or comment: the
+    /// last item when pushing, and the one at the index when inserting. Without
+    /// such spacing it is `" "` in a block sequence and nothing in a flow
+    /// sequence.
     Auto,
     /// A custom separator.
     ///

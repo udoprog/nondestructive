@@ -298,6 +298,24 @@ impl<'a> SequenceMut<'a> {
         self.data.insert_str(out)
     }
 
+    /// The spacing which follows the `-` of `neighbour`, leaving out its node
+    /// properties, comments and line breaks.
+    fn auto_separator(&mut self, neighbour: Option<Id>, flow: bool) -> StringId {
+        let mut out = Vec::new();
+
+        if let Some(item) = neighbour {
+            let prefix = self.data.prefix(self.data.sequence_item(item).value);
+            let spacing = prefix.iter().take_while(|b| matches!(b, b' ' | b'\t'));
+            out.extend(spacing.copied());
+        }
+
+        if out.is_empty() && !flow {
+            out.push(raw::SPACE);
+        }
+
+        self.data.insert_str(out)
+    }
+
     /// Push a value on the sequence.
     fn inner_push(&mut self, separator: Separator, value: Raw) -> Id {
         let sequence = self.data.sequence(self.id);
@@ -319,15 +337,10 @@ impl<'a> SequenceMut<'a> {
             .insert(Raw::Null(raw::Null::Empty), item_prefix, Some(self.id));
 
         let value_prefix = match separator {
-            Separator::Auto => match self.data.sequence(self.id).items.last() {
-                Some(last) => {
-                    self.data
-                        .layout(self.data.sequence_item(*last).value)
-                        .prefix
-                }
-                None if flow => self.data.insert_str(""),
-                None => self.data.insert_str(" "),
-            },
+            Separator::Auto => {
+                let last = self.data.sequence(self.id).items.last().copied();
+                self.auto_separator(last, flow)
+            }
             Separator::Custom(separator) => self.data.insert_str(separator),
         };
 
@@ -364,6 +377,7 @@ impl<'a> SequenceMut<'a> {
             .and_then(|i| sequence.items.get(i).copied());
         let after = sequence.items.get(1).copied();
         let kind = sequence.kind.clone();
+        let flow = matches!(kind, raw::SequenceKind::Inline { .. });
         let at_prefix = self.data.layout(at).prefix;
 
         let (item_prefix, separator_prefix) = match kind {
@@ -420,7 +434,7 @@ impl<'a> SequenceMut<'a> {
         };
 
         let value_prefix = match separator {
-            Separator::Auto => self.data.layout(self.data.sequence_item(at).value).prefix,
+            Separator::Auto => self.auto_separator(Some(at), flow),
             Separator::Custom(separator) => self.data.insert_str(separator),
         };
 
