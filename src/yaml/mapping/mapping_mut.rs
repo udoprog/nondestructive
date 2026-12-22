@@ -253,7 +253,7 @@ impl<'a> MappingMut<'a> {
             .find(|item| item.key.id == key)
             .map(|item| item.value)
         {
-            self.data.replace(id, value);
+            self.data.set_value(id, value);
             return id;
         }
 
@@ -288,22 +288,7 @@ impl<'a> MappingMut<'a> {
             .insert(Raw::Null(raw::Null::Empty), item_prefix, Some(self.id));
 
         let value_prefix = match separator {
-            Separator::Auto => {
-                if value.is_tabular() {
-                    let mapping = self.data.mapping(self.id);
-
-                    if let Some(last) = mapping.items.last() {
-                        self.data.layout(self.data.mapping_item(*last).value).prefix
-                    } else {
-                        let mut value_prefix = Vec::new();
-                        value_prefix.push(raw::NEWLINE);
-                        value_prefix.resize(mapping.indent.saturating_add(2), raw::SPACE);
-                        self.data.insert_str(&value_prefix)
-                    }
-                } else {
-                    self.data.insert_str(" ")
-                }
-            }
+            Separator::Auto => self.data.insert_str(" "),
             Separator::Custom(separator) => self.data.insert_str(separator),
         };
 
@@ -355,7 +340,7 @@ impl<'a> MappingMut<'a> {
             .find(|item| item.key.id == key)
             .map(|item| item.value)
         {
-            self.data.replace(id, value);
+            self.data.set_value(id, value);
             return id;
         }
 
@@ -403,22 +388,7 @@ impl<'a> MappingMut<'a> {
         };
 
         let value_prefix = match separator {
-            Separator::Auto => {
-                if value.is_tabular() {
-                    let mapping = self.data.mapping(self.id);
-
-                    if let Some(last) = mapping.items.last() {
-                        self.data.layout(self.data.mapping_item(*last).value).prefix
-                    } else {
-                        let mut value_prefix = Vec::new();
-                        value_prefix.push(raw::NEWLINE);
-                        value_prefix.resize(mapping.indent.saturating_add(2), raw::SPACE);
-                        self.data.insert_str(&value_prefix)
-                    }
-                } else {
-                    self.data.insert_str(" ")
-                }
-            }
+            Separator::Auto => self.data.insert_str(" "),
             Separator::Custom(separator) => self.data.insert_str(separator),
         };
 

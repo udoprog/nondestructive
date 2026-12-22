@@ -228,14 +228,26 @@ fn separator_from_neighbour() -> Result<()> {
     for (input, pushed, inserted) in [
         ("- &a 1\n", "- &a 1\n- 2\n", "- 2\n- &a 1\n"),
         ("- !!str 1\n", "- !!str 1\n- 2\n", "- 2\n- !!str 1\n"),
-        ("-   &a !t 1\n", "-   &a !t 1\n-   2\n", "-   2\n-   &a !t 1\n"),
+        (
+            "-   &a !t 1\n",
+            "-   &a !t 1\n-   2\n",
+            "-   2\n-   &a !t 1\n",
+        ),
         ("-   1\n", "-   1\n-   2\n", "-   2\n-   1\n"),
-        ("- # note\n  1\n", "- # note\n  1\n- 2\n", "- 2\n- # note\n  1\n"),
+        (
+            "- # note\n  1\n",
+            "- # note\n  1\n- 2\n",
+            "- 2\n- # note\n  1\n",
+        ),
         ("-\n  1\n", "-\n  1\n- 2\n", "- 2\n-\n  1\n"),
         ("- &a\n", "- &a\n- 2\n", "- 2\n- &a\n"),
         ("[&a 1]", "[&a 1, 2]", "[2, &a 1]"),
         ("[!!str 1]", "[!!str 1, 2]", "[2, !!str 1]"),
-        ("[&a # note\n 1]", "[&a # note\n 1, 2]", "[2, &a # note\n 1]"),
+        (
+            "[&a # note\n 1]",
+            "[&a # note\n 1, 2]",
+            "[2, &a # note\n 1]",
+        ),
     ] {
         let mut doc = yaml::from_slice(input)?;
         let mut root = doc.as_mut().into_sequence_mut().context("not a sequence")?;

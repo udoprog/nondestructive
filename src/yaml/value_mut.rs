@@ -5,6 +5,8 @@ use crate::yaml::raw::{self, Raw};
 use crate::yaml::{AnyMut, Block, MappingMut, Null, SequenceMut, StringKind, Value};
 
 /// A mutable value inside of a document.
+///
+/// Replacing the value keeps its anchor and tag, and the comments before it.
 pub struct ValueMut<'a> {
     data: &'a mut Data,
     pub(crate) id: Id,
@@ -336,7 +338,7 @@ macro_rules! set_float {
         pub fn $name(&mut self, value: $ty) {
             let mut buffer = ryu::Buffer::new();
             let string = self.data.insert_str(format_float(&mut buffer, value));
-            self.data.replace(self.id, Raw::Number(raw::Number::new(string, crate::yaml::serde_hint::$hint)));
+            self.data.set_value(self.id, Raw::Number(raw::Number::new(string, crate::yaml::serde_hint::$hint)));
         }
     };
 }
@@ -380,7 +382,7 @@ macro_rules! set_number {
         pub fn $name(&mut self, value: $ty) {
             let mut buffer = itoa::Buffer::new();
             let string = self.data.insert_str(buffer.format(value));
-            self.data.replace(self.id, Raw::Number(raw::Number::new(string, crate::yaml::serde_hint::$hint)));
+            self.data.set_value(self.id, Raw::Number(raw::Number::new(string, crate::yaml::serde_hint::$hint)));
         }
     };
 }
@@ -410,7 +412,7 @@ impl<'a> ValueMut<'a> {
     #[inline]
     pub fn set_null(&mut self, kind: Null) {
         let value = raw::new_null(self.data, kind);
-        self.data.replace(self.id, value);
+        self.data.set_value(self.id, value);
     }
 
     /// Set the value as a string.
@@ -486,7 +488,7 @@ impl<'a> ValueMut<'a> {
     {
         let flow = self.data.is_flow(self.id);
         let value = raw::new_string(self.data, string, flow);
-        self.data.replace(self.id, value);
+        self.data.set_value(self.id, value);
     }
 
     /// Set the value as a string with a custom [`StringKind`].
@@ -512,7 +514,7 @@ impl<'a> ValueMut<'a> {
         S: AsRef<str>,
     {
         let value = raw::new_string_with(self.data, string, kind);
-        self.data.replace(self.id, value);
+        self.data.set_value(self.id, value);
     }
 
     /// Set the value as a literal or folded block.
@@ -625,6 +627,7 @@ impl<'a> ValueMut<'a> {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
+        self.data.fit_prefix(self.id);
         let value = raw::new_value_block(self.data, self.id, iter, block);
         self.data.replace(self.id, value);
         raw::settle_block(self.data, self.id);
@@ -646,7 +649,7 @@ impl<'a> ValueMut<'a> {
     /// ```
     pub fn set_bool(&mut self, value: bool) {
         let value = raw::new_bool(self.data, value);
-        self.data.replace(self.id, value);
+        self.data.set_value(self.id, value);
     }
 
     set_float!(set_f32, f32, "32-bit float", 10.42, F32);
@@ -743,7 +746,7 @@ impl<'a> ValueMut<'a> {
     #[must_use]
     pub fn make_mapping(self) -> MappingMut<'a> {
         if !matches!(self.data.raw(self.id), Raw::Mapping(..)) {
-            let (indent, prefix) = raw::make_indent(self.data, self.id);
+            let (indent, prefix) = self.data.collection_prefix(self.id);
 
             self.data.replace_with(
                 self.id,
@@ -809,7 +812,7 @@ impl<'a> ValueMut<'a> {
     #[must_use]
     pub fn make_sequence(self) -> SequenceMut<'a> {
         if !matches!(self.data.raw(self.id), Raw::Sequence(..)) {
-            let (indent, prefix) = raw::make_indent(self.data, self.id);
+            let (indent, prefix) = self.data.collection_prefix(self.id);
 
             self.data.replace_with(
                 self.id,

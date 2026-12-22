@@ -4,11 +4,12 @@ use alloc::vec::Vec;
 
 use std::io;
 
-use bstr::ByteSlice;
+use bstr::{BStr, ByteSlice};
 #[cfg(feature = "serde-edits")]
 use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id, StringId};
+use crate::yaml::prefix;
 use crate::yaml::serde_hint::RawNumberHint;
 use crate::yaml::{Block, Chomp, StringKind};
 
@@ -58,72 +59,6 @@ where
     Raw::String(String::new(kind, string, string))
 }
 
-/// Construct an indentation prefix.
-pub(crate) fn make_indent(data: &mut Data, id: Id) -> (usize, StringId) {
-    let parent = data.layout(id).parent;
-
-    let Some(container) = parent.and_then(|id| data.layout(id).parent) else {
-        let prefix = data.layout(id).prefix;
-        let indent = self::count_indent(data.str(prefix));
-        return (indent, prefix);
-    };
-
-    let (raw, layout) = data.pair(container);
-
-    let indent = match raw {
-        Raw::Mapping(raw) => raw.indent,
-        Raw::Sequence(raw) => raw.indent,
-        _ => {
-            let prefix = data.layout(id).prefix;
-            let indent = self::count_indent(data.str(prefix));
-            return (indent, prefix);
-        }
-    };
-
-    let is_sequence_mapping = matches!(
-        raw,
-        Raw::Sequence(Sequence {
-            kind: SequenceKind::Mapping,
-            ..
-        })
-    );
-
-    if is_sequence_mapping && matches!(parent.map(|id| data.raw(id)), Some(Raw::SequenceItem(..))) {
-        // If we are an immediate child of a sequence item, then we want to be
-        // nested at the same level as the item.
-        //
-        // This allows for a more natural representation of sequences, like
-        // these:
-        //
-        // ```yaml
-        // - one
-        // - two: 2
-        //   three: 3
-        // ```
-        //
-        // Use the sequence's base indentation plus the dash and space (2 chars)
-        let indent = indent.saturating_add(2);
-        return (indent, data.insert_str(" "));
-    }
-
-    let indent = indent.saturating_add(2);
-    // Take some pains to preserve the existing suffix, synthesize extra spaces characters where needed.
-    let mut existing = self::indent(data.str(layout.prefix)).chars();
-
-    let mut prefix = Vec::new();
-    prefix.push(NEWLINE);
-
-    for _ in 0..indent {
-        if let Some(c) = existing.next() {
-            prefix.extend(c.encode_utf8(&mut [0; 4]).as_bytes());
-        } else {
-            prefix.push(SPACE);
-        }
-    }
-
-    (indent, data.insert_str(prefix))
-}
-
 /// Construct a raw kind associated with a string with a custom string kind.
 pub(crate) fn new_string_with<S>(data: &mut Data, string: S, kind: StringKind) -> Raw
 where
@@ -156,19 +91,16 @@ where
     I: IntoIterator,
     I::Item: AsRef<str>,
 {
-    let parent = data
-        .layout(id)
-        .parent
-        .and_then(|item| data.layout(item).parent)
-        .and_then(|container| container_indent(data, container));
-
+    let parent = data.parent_indent(id);
     let prefix = data.str(data.layout(id).prefix);
 
     // A value on a line of its own is indented relative to that line, otherwise
     // relative to the container it belongs to.
     let (line, indent) = match prefix.rfind([NEWLINE]) {
         Some(n) => {
-            let line = prefix.get(n.wrapping_add(1)..).unwrap_or_default().to_vec();
+            let line = prefix.get(n.wrapping_add(1)..).unwrap_or_default();
+            let ws = line.iter().take_while(|b| matches!(b, b' ' | b'\t'));
+            let line = ws.copied().collect::<Vec<_>>();
             let indent = line.len().wrapping_add(2);
             (line, indent)
         }
@@ -283,7 +215,7 @@ fn following(data: &Data, mut id: Id) -> (Vec<u8>, bool) {
 }
 
 /// The indentation of a block mapping or sequence.
-fn container_indent(data: &Data, id: Id) -> Option<usize> {
+pub(crate) fn container_indent(data: &Data, id: Id) -> Option<usize> {
     match data.raw(id) {
         Raw::Mapping(raw) => Some(raw.indent),
         Raw::Sequence(raw) => Some(raw.indent),
@@ -455,6 +387,13 @@ where
     Ok(())
 }
 
+/// What is written of the prefix of an empty block collection, which has no
+/// text of its own: node properties and comments, but no trailing whitespace.
+fn empty_prefix(data: &Data, prefix: Option<Id>) -> &BStr {
+    let prefix = prefix.map_or(&[][..], |id| data.prefix(id).as_bytes());
+    BStr::new(prefix::split(prefix).0)
+}
+
 impl Raw {
     pub(crate) fn display(
         &self,
@@ -561,19 +500,6 @@ impl Raw {
         }
 
         Ok(())
-    }
-
-    pub(crate) fn is_tabular(&self) -> bool {
-        matches!(
-            self,
-            Self::Sequence(Sequence {
-                kind: SequenceKind::Mapping,
-                ..
-            }) | Self::Mapping(Mapping {
-                kind: MappingKind::Mapping,
-                ..
-            })
-        )
     }
 }
 
@@ -1198,6 +1124,8 @@ impl Sequence {
             if let Some(id) = prefix {
                 write!(f, "{}", data.prefix(id))?;
             }
+        } else {
+            write!(f, "{}", empty_prefix(data, prefix))?;
         }
 
         if let SequenceKind::Inline { .. } = &self.kind {
@@ -1239,6 +1167,8 @@ impl Sequence {
     {
         if matches!(self.kind, SequenceKind::Inline { .. }) || !self.items.is_empty() {
             write_prefix(data, o, prefix)?;
+        } else {
+            o.write_all(empty_prefix(data, prefix))?;
         }
 
         if let SequenceKind::Inline { .. } = &self.kind {
@@ -1395,6 +1325,8 @@ impl Mapping {
             if let Some(id) = prefix {
                 write!(f, "{}", data.prefix(id))?;
             }
+        } else {
+            write!(f, "{}", empty_prefix(data, prefix))?;
         }
 
         if braces {
@@ -1438,6 +1370,8 @@ impl Mapping {
 
         if flow || !self.items.is_empty() {
             write_prefix(data, o, prefix)?;
+        } else {
+            o.write_all(empty_prefix(data, prefix))?;
         }
 
         if braces {

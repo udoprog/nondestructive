@@ -15,6 +15,7 @@ mod pretty;
 mod sequence;
 mod serde;
 mod set_string;
+mod set_value;
 mod stream;
 mod strictness;
 mod unterminated;

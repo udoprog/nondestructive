@@ -126,6 +126,8 @@ pub use self::stream::Stream;
 mod pretty;
 pub use self::pretty::{Format, Layout, Pretty, Quotes};
 
+mod prefix;
+
 mod raw;
 
 mod value;
