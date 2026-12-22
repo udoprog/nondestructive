@@ -643,6 +643,35 @@ impl Data {
         }
     }
 
+    /// Test if the section the keys of `table` are written in is still in
+    /// the document. It is not once the table or one it is in was removed or
+    /// replaced, while a dotted table removed for being empty still has it.
+    pub(crate) fn has_section(&self, table: Id) -> bool {
+        let Some((section, _)) = self.section_of(table) else {
+            return false;
+        };
+
+        match self.kind(section) {
+            Some(TableKind::Root) => true,
+            Some(TableKind::Header) => self.section_start(section).is_some(),
+            Some(TableKind::Inline { .. }) => self.value_of(section) != section,
+            _ => false,
+        }
+    }
+
+    /// The value which holds `table`: the inline table for the logical table
+    /// of one, else the table itself.
+    pub(crate) fn value_of(&self, table: Id) -> Id {
+        let Some(&TableKind::Inline { owner }) = self.kind(table) else {
+            return table;
+        };
+
+        match self.get(owner) {
+            Some(Raw::InlineTable { table: t, .. }) if *t == table => owner,
+            _ => table,
+        }
+    }
+
     /// Every value inside of `id`, including itself.
     pub(crate) fn subtree(&self, id: Id) -> BTreeSet<Id> {
         let mut out = BTreeSet::new();
@@ -740,8 +769,13 @@ impl Data {
 
     /// Attach a dotted table to the tables along its path again, after it
     /// was removed for being empty. Fails without changing anything if
-    /// something else has taken its place.
+    /// something else has taken its place, or if any table is no longer in
+    /// the document.
     pub(crate) fn attach(&mut self, table: Id) -> bool {
+        if !self.has_section(table) {
+            return false;
+        }
+
         let Some(TableKind::Dotted {
             section,
             path,
@@ -1395,6 +1429,10 @@ impl Data {
     /// everything written for it. Fails if `from` is missing or `to` is
     /// present.
     pub(crate) fn rename_key(&mut self, table: Id, from: &str, to: &str) -> bool {
+        if !self.has_section(table) {
+            return false;
+        }
+
         let Some(entries) = self.entries_mut(table) else {
             return false;
         };
@@ -1483,7 +1521,7 @@ impl Data {
 
     /// Remove `key` from `table` with everything written for it.
     pub(crate) fn remove_key(&mut self, table: Id, key: &str) -> bool {
-        if !self.remove_entry(table, key, None) {
+        if !self.has_section(table) || !self.remove_entry(table, key, None) {
             return false;
         }
 
@@ -1539,6 +1577,27 @@ impl Data {
                 });
             }
             _ => {}
+        }
+
+        if !self.has_text(value) {
+            // The dotted tables written below the key have no section left
+            // to be written in.
+            for raw in self.values_mut() {
+                if let Raw::Table {
+                    kind:
+                        TableKind::Dotted {
+                            section: s,
+                            path: p,
+                            ..
+                        },
+                    ..
+                } = raw
+                {
+                    if *s == section && p.starts_with(&path) {
+                        *s = Id::DANGLING;
+                    }
+                }
+            }
         }
 
         true

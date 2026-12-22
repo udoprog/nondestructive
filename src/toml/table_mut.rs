@@ -115,6 +115,11 @@ impl<'a> TableMut<'a> {
 
     /// Get the opaque [`Id`] of the table.
     ///
+    /// For an inline table this is the identifier of the value which holds
+    /// it, the same as [`ValueMut::id`].
+    ///
+    /// [`ValueMut::id`]: crate::toml::ValueMut::id
+    ///
     /// # Examples
     ///
     /// ```
@@ -131,7 +136,7 @@ impl<'a> TableMut<'a> {
     #[must_use]
     #[inline]
     pub fn id(&self) -> Id {
-        self.id
+        self.data.value_of(self.id)
     }
 
     /// Coerce into an immutable [`Table`].

@@ -45,6 +45,11 @@ impl<'a> Table<'a> {
 
     /// Get the opaque [`Id`] of the table.
     ///
+    /// For an inline table this is the identifier of the value which holds
+    /// it, the same as [`Value::id`].
+    ///
+    /// [`Value::id`]: crate::toml::Value::id
+    ///
     /// # Examples
     ///
     /// ```
@@ -60,7 +65,7 @@ impl<'a> Table<'a> {
     #[must_use]
     #[inline]
     pub fn id(&self) -> Id {
-        self.id
+        self.data.value_of(self.id)
     }
 
     /// Get the byte range of the table in the text of its document as it

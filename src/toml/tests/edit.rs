@@ -1847,3 +1847,177 @@ fn push_into_emptied_array_of_tables() {
         "x = 1\n\n[[p]]\nz = 3\n\n[q]\n",
     );
 }
+
+/// Make every kind of edit through the table with the given identifier.
+fn edit_through(doc: &mut Document, id: toml::Id) {
+    let entry = toml::from_slice("k = 2\n")
+        .unwrap()
+        .as_ref()
+        .as_table()
+        .and_then(|t| t.copy_entry("k"))
+        .unwrap();
+
+    let mut value = doc.value_mut(id);
+    let mut table = value.as_table_mut().unwrap();
+
+    table.insert_i64("c", 1);
+    table.insert_table("c").insert_i64("d", 1);
+    table.insert_inline_table("c").insert_i64("d", 1);
+    table.insert_implicit_table("c").insert_i64("d", 1);
+    assert!(!table.rename("b", "c"));
+    assert!(table.take_entry("b").is_none());
+    let error = table.insert_entry("c", &entry).unwrap_err();
+    assert_eq!(*error.kind(), toml::ErrorKind::RemovedTable);
+    assert!(!table.remove("b"));
+    table.clear();
+    value.set_i64(1);
+}
+
+#[test]
+fn removed_table_is_not_edited() {
+    let id_of = |doc: &mut Document, path: &[&str]| table(doc, path).id();
+
+    for input in [
+        "a.b = 1\nz = 1\n",
+        "a.b.x = 1\nz = 1\n",
+        "z = 1\n[a]\nb = 1\n",
+        "z = 1\n[a.b]\nx = 1\n",
+    ] {
+        edit(
+            input,
+            |doc| {
+                let id = id_of(doc, &["a"]);
+                assert!(root(doc).remove("a"));
+                edit_through(doc, id);
+            },
+            "z = 1\n",
+        );
+        edit(
+            input,
+            |doc| {
+                let id = id_of(doc, &["a"]);
+                root(doc).insert_i64("a", 5);
+                edit_through(doc, id);
+            },
+            "z = 1\na = 5\n",
+        );
+        edit(
+            input,
+            |doc| {
+                let id = id_of(doc, &["a"]);
+                root(doc).insert_table("a").insert_i64("b", 5);
+                edit_through(doc, id);
+            },
+            "z = 1\n\n[a]\nb = 5\n",
+        );
+    }
+
+    // A table inside of the removed one.
+    edit(
+        "a.b.c = 1\nz = 1\n",
+        |doc| {
+            let id = id_of(doc, &["a", "b"]);
+            assert!(root(doc).remove("a"));
+            edit_through(doc, id);
+        },
+        "z = 1\n",
+    );
+}
+
+#[test]
+fn emptied_table_is_attached_unless_replaced() {
+    let emptied = |doc: &mut Document| {
+        let mut y = table(doc, &["x", "y"]);
+        y.clear();
+        y.id()
+    };
+
+    let insert = |doc: &mut Document, id| {
+        let mut y = doc.value_mut(id).into_table_mut().unwrap();
+        y.insert_i64("w", 2);
+    };
+
+    edit(
+        "x.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc);
+            root(doc).insert_implicit_table("x").insert_table("q");
+            insert(doc, id);
+        },
+        "x.y.w = 2\n\n[x.q]\n",
+    );
+    edit(
+        "x.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc);
+            root(doc).insert_table("x").insert_i64("a", 1);
+            insert(doc, id);
+        },
+        "[x]\na = 1\n",
+    );
+    edit(
+        "x.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc);
+            root(doc).insert_inline_table("x").insert_i64("a", 1);
+            insert(doc, id);
+        },
+        "x = { a = 1 }\n",
+    );
+    edit(
+        "x.q = 1\nx.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc);
+            table(doc, &["x"]).insert_i64("y", 5);
+            insert(doc, id);
+        },
+        "x.q = 1\nx.y = 5\n",
+    );
+}
+
+#[test]
+fn inline_table_id() {
+    let id_of = |doc: &Document| {
+        let root = doc.as_ref().as_table().unwrap();
+        let x = root.get("x").unwrap();
+        let id = x.as_table().unwrap().id();
+        assert_eq!(id, x.id());
+        id
+    };
+
+    edit(
+        "x = { a = 1 } # x\n",
+        |doc| {
+            let id = id_of(doc);
+            assert_eq!(table(doc, &["x"]).id(), id);
+            assert_eq!(doc.value(id).to_string(), "{ a = 1 }");
+            assert_eq!(doc.span(id), Some(4..13));
+            doc.value_mut(id).set_i64(5);
+            assert!(doc.value(id).as_table().is_none());
+        },
+        "x = 5 # x\n",
+    );
+
+    // It refers to what the value is replaced with.
+    edit(
+        "x = { a = 1 }\n",
+        |doc| {
+            let id = id_of(doc);
+            root(doc).insert_inline_table("x").insert_i64("b", 1);
+            let mut x = doc.value_mut(id).into_table_mut().unwrap();
+            x.insert_i64("b", 2);
+        },
+        "x = { b = 2 }\n",
+    );
+
+    edit(
+        "x = { a = 1 }\ny = 1\n",
+        |doc| {
+            let id = id_of(doc);
+            assert!(root(doc).remove("x"));
+            let mut x = doc.value_mut(id).into_table_mut().unwrap();
+            x.insert_i64("b", 2);
+        },
+        "y = 1\n",
+    );
+}

@@ -163,6 +163,10 @@ impl Data {
 
     /// The entry at `key` of `table` with the text written for it.
     pub(crate) fn copy_entry(&self, table: Id, key: &str) -> Option<Entry> {
+        if !self.has_section(table) {
+            return None;
+        }
+
         let value = self.entry(table, key)?;
         let (section, mut path) = self.section_of(table)?;
         let depth = path.len();

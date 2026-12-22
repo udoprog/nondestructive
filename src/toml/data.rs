@@ -11,6 +11,37 @@ use crate::toml::Datetime;
 /// Is constructed through [`Value::id`], [`Table::id`] or [`Array::id`] and
 /// can be converted into a [`Value`] again through [`Document::value`].
 ///
+/// An identifier follows its value through edits. It stays with a value
+/// written as text, such as a number, array or inline table, when that is
+/// replaced with another value, and then refers to the new one.
+///
+/// Edits through the identifier of a value which has been removed, or of a
+/// table with a header or dotted keys which has been replaced, do nothing to
+/// the document. A table defined by dotted keys goes away with its last key,
+/// but inserting a key through its identifier brings it back, unless
+/// something else has taken its place.
+///
+/// # Examples
+///
+/// ```
+/// use anyhow::Context;
+/// use nondestructive::toml;
+///
+/// let mut doc = toml::from_slice("c = { d = 2 }\na.b = 1\n")?;
+/// let root = doc.as_ref().as_table().context("missing root")?;
+/// let a = root.get("a").context("missing a")?.id();
+/// let c = root.get("c").and_then(|v| v.as_table()).context("missing c")?.id();
+///
+/// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+/// root.insert_i64("a", 5);
+///
+/// // The table at `a` was replaced, so this does nothing.
+/// doc.value_mut(a).into_table_mut().context("missing a")?.insert_i64("b", 6);
+/// doc.value_mut(c).set_i64(7);
+/// assert_eq!(doc.to_string(), "c = 7\na = 5\n");
+/// # Ok::<_, anyhow::Error>(())
+/// ```
+///
 /// [`Value`]: crate::toml::Value
 /// [`Value::id`]: crate::toml::Value::id
 /// [`Table::id`]: crate::toml::Table::id
