@@ -425,23 +425,30 @@ impl Data {
         entry: &Entry,
     ) -> Result<Id, Error> {
         if entry.lines.is_empty() && entry.headers.is_empty() {
-            self.insert_implicit_table(table, index, key);
-            return Ok(table);
+            return match self.insert_implicit_table(table, index, key) {
+                Some(_) => Ok(table),
+                None => Err(Error::new(0..0, ErrorKind::RemovedTable)),
+            };
         }
 
-        let (Some(steps), Some((section, _))) = (self.locate(table), self.section_of(table)) else {
-            return Ok(table);
+        let mut data = self.clone();
+
+        if !data.attach(table) {
+            return Err(Error::new(0..0, ErrorKind::RemovedTable));
+        }
+
+        let (Some(steps), Some((section, _))) = (data.locate(table), data.section_of(table)) else {
+            return Err(Error::new(0..0, ErrorKind::RemovedTable));
         };
 
-        let inline = matches!(self.kind(section), Some(TableKind::Inline { .. }));
+        let inline = matches!(data.kind(section), Some(TableKind::Inline { .. }));
 
         if inline && !entry.headers.is_empty() {
             return Err(Error::new(0..0, ErrorKind::InlineHeaders));
         }
 
         let nl = self.newline();
-        let mut data = self.clone();
-        data.remove_key(table, key);
+        data.remove_entry(table, key, None);
 
         let mut texts = Vec::new();
 
@@ -553,8 +560,11 @@ impl Data {
         edits.sort_by_key(|(range, _, _)| core::cmp::Reverse(range.start));
 
         for (range, text, blank) in edits {
-            let mut replaced = String::new();
-            let before = out.get(..range.start).unwrap_or_default();
+            let (Some(before), Some(after)) = (out.get(..range.start), out.get(range.end..)) else {
+                return Err(Error::new(0..0, ErrorKind::NoBody));
+            };
+
+            let mut replaced = String::from(before);
 
             // Headers are set apart from what comes before them by a blank
             // line, such as comments at the start of the document.
@@ -567,7 +577,8 @@ impl Data {
             }
 
             push_lines(&mut replaced, &text, nl);
-            out.replace_range(range, &replaced);
+            replaced.push_str(after);
+            out = replaced;
         }
 
         let parsed = Parser::new(&out)

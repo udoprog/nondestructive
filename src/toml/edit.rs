@@ -739,31 +739,43 @@ impl Data {
     }
 
     /// Attach a dotted table to the tables along its path again, after it
-    /// was removed for being empty.
-    fn attach(&mut self, table: Id) {
-        let Some(TableKind::Dotted { section, path, .. }) = self.kind(table) else {
-            return;
+    /// was removed for being empty. Fails without changing anything if
+    /// something else has taken its place.
+    pub(crate) fn attach(&mut self, table: Id) -> bool {
+        let Some(TableKind::Dotted {
+            section,
+            path,
+            implicit,
+        }) = self.kind(table)
+        else {
+            return true;
         };
 
         if self.parent_of(table).is_some() {
-            return;
+            return true;
         }
 
-        let (section, path) = (*section, path.clone());
+        let (section, path, implicit) = (*section, path.clone(), *implicit);
         let mut current = section;
+        let mut parents = Vec::new();
 
         for (n, segment) in path.iter().enumerate() {
-            if let Some(id) = self.entry(current, segment) {
-                current = match self.get(id) {
-                    Some(Raw::Table { .. }) => id,
-                    Some(Raw::InlineTable { table, .. }) => *table,
-                    _ => return,
-                };
+            let last = n.checked_add(1) == Some(path.len());
 
+            if let Some(id) = self.entry(current, segment) {
+                // Dotted keys can only go through tables which are written
+                // in the same section.
+                match self.kind(id) {
+                    Some(TableKind::Dotted { section: s, .. }) if !last && *s == section => {}
+                    _ => return false,
+                }
+
+                parents.push(id);
+                current = id;
                 continue;
             }
 
-            let id = if n.checked_add(1) == Some(path.len()) {
+            let id = if last {
                 table
             } else {
                 self.insert(Raw::Table {
@@ -771,17 +783,33 @@ impl Data {
                     kind: TableKind::Dotted {
                         section,
                         path: path.get(..=n).unwrap_or_default().to_vec(),
-                        implicit: false,
+                        implicit,
                     },
                 })
             };
 
-            if let Some(entries) = self.entries_mut(current) {
-                entries.push((segment.clone(), id));
-            }
+            let Some(entries) = self.entries_mut(current) else {
+                return false;
+            };
 
+            entries.push((segment.clone(), id));
             current = id;
         }
+
+        if !implicit {
+            // They are now defined by dotted keys too.
+            for id in parents {
+                if let Some(Raw::Table {
+                    kind: TableKind::Dotted { implicit, .. },
+                    ..
+                }) = self.get_mut(id)
+                {
+                    *implicit = false;
+                }
+            }
+        }
+
+        true
     }
 
     /// Insert a top-level item at `at`, so that it starts a line of its own.
@@ -1022,6 +1050,84 @@ impl Data {
         Some((next, index.min(entries.len())))
     }
 
+    /// Add `key` with `value` to the entries of `table` at `index`, or at
+    /// the end if `index` is past it.
+    fn insert_key(&mut self, table: Id, index: usize, key: &str, value: Id) -> Option<()> {
+        let entries = self.entries_mut(table)?;
+        entries.insert(index.min(entries.len()), (key.into(), value));
+        Some(())
+    }
+
+    /// Write `value` over the first line written for `key` of a dotted
+    /// table, if the table has no lines for other keys which show where its
+    /// lines belong. The lines after the first are left as they are.
+    fn write_over(&mut self, table: Id, key: &str, value: Id) -> bool {
+        let Some((section, mut path)) = self.section_of(table) else {
+            return false;
+        };
+
+        if path.is_empty() {
+            return false;
+        }
+
+        let parent = path.clone();
+        path.push(key.into());
+
+        let is_other = |p: &[Box<str>]| p.starts_with(&parent) && !p.starts_with(&path);
+
+        let (key, line_path, line_value) = match self.kind(section) {
+            Some(&TableKind::Inline { owner }) => {
+                let Some(Raw::InlineTable { items, .. }) = self.get_mut(owner) else {
+                    return false;
+                };
+
+                if items.iter().any(|i| is_other(&i.path)) {
+                    return false;
+                }
+
+                let Some(item) = items.iter_mut().find(|i| i.path.starts_with(&path)) else {
+                    return false;
+                };
+
+                (&mut item.key, &mut item.path, &mut item.value)
+            }
+            Some(TableKind::Root | TableKind::Header) => {
+                let mut lines = self.items.iter_mut().filter_map(|item| match item {
+                    Item::KeyValue {
+                        key,
+                        path: p,
+                        value,
+                        table,
+                        ..
+                    } if *table == section && p.starts_with(&parent) => Some((key, p, value)),
+                    _ => None,
+                });
+
+                let Some(first) = lines.next() else {
+                    return false;
+                };
+
+                if is_other(first.1) || lines.any(|(_, p, _)| is_other(p)) {
+                    return false;
+                }
+
+                first
+            }
+            _ => return false,
+        };
+
+        let end = segment_spans(key).get(parent.len()).map(|s| s.1);
+
+        let Some(short) = end.and_then(|end| key.get(..end)) else {
+            return false;
+        };
+
+        *key = short.into();
+        *line_path = path;
+        *line_value = value;
+        true
+    }
+
     /// Insert `key` with the value `raw` into `table` at `index`, or at the
     /// end if `index` is past it. An existing value written as text is
     /// replaced where it is, anything else is removed first.
@@ -1033,22 +1139,35 @@ impl Data {
         raw: Raw,
     ) -> Option<Id> {
         self.kind(table)?;
-        self.attach(table);
-        self.promote(table);
 
-        if let Some(existing) = self.entry(table, key) {
-            if self.has_text(existing) {
-                self.replace(existing, raw);
-                return Some(existing);
-            }
-
-            self.remove_key(table, key);
+        if !self.attach(table) {
+            return None;
         }
 
-        let (next, index) = self.entry_at(table, index)?;
+        self.promote(table);
+
+        let existing = self.entry(table, key);
+
+        if let Some(existing) = existing.filter(|id| self.has_text(*id)) {
+            self.replace(existing, raw);
+            return Some(existing);
+        }
+
         let value = self.alloc(raw);
-        self.add_line(table, key, value, next.as_deref())?;
-        self.entries_mut(table)?.insert(index, (key.into(), value));
+
+        let written = existing.is_some() && {
+            let written = self.write_over(table, key, value);
+            self.remove_entry(table, key, Some(value));
+            written
+        };
+
+        let (next, index) = self.entry_at(table, index)?;
+
+        if !written {
+            self.add_line(table, key, value, next.as_deref())?;
+        }
+
+        self.insert_key(table, index, key, value)?;
         Some(value)
     }
 
@@ -1071,10 +1190,12 @@ impl Data {
             };
         }
 
-        self.attach(table);
-        self.remove_key(table, key);
+        if !self.attach(table) {
+            return None;
+        }
 
         let mut path = self.path_of(table)?;
+        self.remove_entry(table, key, None);
         path.push(key.into());
 
         let (_, index) = self.entry_at(table, index)?;
@@ -1145,7 +1266,7 @@ impl Data {
         };
 
         self.insert_item(at, item, "", true);
-        self.entries_mut(table)?.insert(index, (key.into(), id));
+        self.insert_key(table, index, key, id)?;
         Some(id)
     }
 
@@ -1240,8 +1361,12 @@ impl Data {
         key: &str,
     ) -> Option<Id> {
         self.kind(table)?;
-        self.remove_key(table, key);
-        self.attach(table);
+
+        if !self.attach(table) {
+            return None;
+        }
+
+        self.remove_entry(table, key, None);
 
         let (section, mut path) = self.section_of(table)?;
         path.push(key.into());
@@ -1257,7 +1382,7 @@ impl Data {
             },
         });
 
-        self.entries_mut(table)?.insert(index, (key.into(), id));
+        self.insert_key(table, index, key, id)?;
         Some(id)
     }
 
@@ -1353,6 +1478,18 @@ impl Data {
 
     /// Remove `key` from `table` with everything written for it.
     pub(crate) fn remove_key(&mut self, table: Id, key: &str) -> bool {
+        if !self.remove_entry(table, key, None) {
+            return false;
+        }
+
+        self.prune(table);
+        true
+    }
+
+    /// Remove `key` from `table` with everything written for it, except the
+    /// line holding `keep`. The table is left where it is even if that
+    /// empties it, so that something else can be inserted into it.
+    pub(crate) fn remove_entry(&mut self, table: Id, key: &str, keep: Option<Id>) -> bool {
         let Some(entries) = self.entries_mut(table) else {
             return false;
         };
@@ -1372,7 +1509,10 @@ impl Data {
         match self.kind(section) {
             Some(&TableKind::Inline { owner }) => {
                 if let Some(Raw::InlineTable { items, .. }) = self.get_mut(owner) {
-                    while let Some(n) = items.iter().rposition(|i| i.path.starts_with(&path)) {
+                    while let Some(n) = items
+                        .iter()
+                        .rposition(|i| i.path.starts_with(&path) && Some(i.value) != keep)
+                    {
                         remove_separated(items, n);
                     }
                 }
@@ -1382,31 +1522,46 @@ impl Data {
 
                 self.remove_items(|item| match item {
                     Item::Table { table, .. } => sub.contains(table),
-                    Item::KeyValue { table, path: p, .. } => {
-                        sub.contains(table) || (*table == section && p.starts_with(&path))
+                    Item::KeyValue {
+                        table,
+                        path: p,
+                        value,
+                        ..
+                    } => {
+                        sub.contains(table)
+                            || (*table == section && p.starts_with(&path) && Some(*value) != keep)
                     }
                 });
             }
             _ => {}
         }
 
-        // An empty table without text of its own would vanish from the
-        // output, so it is removed from its parent too.
-        let empty_dotted = match self.get(table) {
-            Some(Raw::Table {
-                entries,
-                kind: TableKind::Dotted { .. },
-            }) => entries.is_empty(),
-            _ => false,
-        };
-
-        if empty_dotted {
-            if let Some((parent, key)) = self.parent_of(table) {
-                self.remove_key(parent, &key);
-            }
-        }
-
         true
+    }
+
+    /// Remove a dotted table without keys from its parent, and the parents
+    /// that empties: without text of its own it would vanish from the
+    /// output.
+    fn prune(&mut self, mut table: Id) {
+        while let Some(Raw::Table {
+            entries,
+            kind: TableKind::Dotted { .. },
+        }) = self.get(table)
+        {
+            if !entries.is_empty() {
+                break;
+            }
+
+            let Some((parent, _)) = self.parent_of(table) else {
+                break;
+            };
+
+            if let Some(entries) = self.entries_mut(parent) {
+                entries.retain(|(_, id)| *id != table);
+            }
+
+            table = parent;
+        }
     }
 
     /// Remove every key from `table`.

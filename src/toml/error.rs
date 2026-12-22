@@ -138,6 +138,10 @@ pub enum ErrorKind {
     ///
     /// See [`TableMut::insert_entry`][crate::toml::TableMut::insert_entry].
     InlineHeaders,
+    /// The table to insert an entry into is no longer in the document.
+    ///
+    /// See [`TableMut::insert_entry`][crate::toml::TableMut::insert_entry].
+    RemovedTable,
     /// Text follows a value which should be all there is.
     ///
     /// See [`ValueMut::set_raw`][crate::toml::ValueMut::set_raw].
@@ -171,6 +175,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::InlineHeaders => {
                 "tables with headers cannot be inserted into an inline table"
             }
+            ErrorKind::RemovedTable => "table is no longer in the document",
             ErrorKind::ExpectedEnd => "expected the end of the value",
         };
 

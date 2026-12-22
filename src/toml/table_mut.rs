@@ -560,11 +560,13 @@ impl<'a> TableMut<'a> {
     ///
     /// Errors without changing the document if the entry has `[header]`
     /// sections and this is an inline table
-    /// ([`ErrorKind::InlineHeaders`]), or if the result does not parse, such
-    /// as when a table elsewhere conflicts with it. The span of a parse
-    /// error is empty.
+    /// ([`ErrorKind::InlineHeaders`]), if this table is no longer in the
+    /// document ([`ErrorKind::RemovedTable`]), or if the result does not
+    /// parse, such as when a table elsewhere conflicts with it. The span of
+    /// a parse error is empty.
     ///
     /// [`ErrorKind::InlineHeaders`]: crate::toml::ErrorKind::InlineHeaders
+    /// [`ErrorKind::RemovedTable`]: crate::toml::ErrorKind::RemovedTable
     ///
     /// # Examples
     ///

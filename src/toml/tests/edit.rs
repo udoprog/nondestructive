@@ -1648,3 +1648,145 @@ fn insert_entry_errors() {
     table(&mut doc, &["a"]).insert_entry("t", &entry).unwrap();
     assert_eq!(doc.to_string(), "[a]\n\n[a.t.u]\n");
 }
+
+#[test]
+fn replace_last_key_of_dotted_table() {
+    let input = "a.b.c = 1 # c\nz = 1\n";
+
+    // The line stays where it is, whether set through the table or the value.
+    edit_ordered(
+        input,
+        |doc| table(doc, &["a"]).insert_i64("b", 5),
+        "a.b = 5 # c\nz = 1\n",
+    );
+    edit_ordered(
+        input,
+        |doc| table(doc, &["a"]).get_mut("b").unwrap().set_i64(5),
+        "a.b = 5 # c\nz = 1\n",
+    );
+    edit_ordered(
+        "# First.\n'a' . \"b\" . c = 1\na.b.d = 2\nz = 1\n",
+        |doc| {
+            table(doc, &["a"])
+                .insert_inline_table("b")
+                .insert_i64("x", 5);
+        },
+        "# First.\n'a' . \"b\" = { x = 5 }\nz = 1\n",
+    );
+    edit_ordered(
+        "[t]\nx = { a.b.c = 1, a.b.d = 2, z = 1 }\n",
+        |doc| table(doc, &["t", "x", "a"]).insert_i64("b", 5),
+        "[t]\nx = { a.b = 5, z = 1 }\n",
+    );
+
+    // Lines and headers are both replaced.
+    edit_ordered(
+        "a.b.c = 1\nz = 1\n\n[a.b.d]\nx = 1\n",
+        |doc| table(doc, &["a"]).insert_i64("b", 5),
+        "a.b = 5\nz = 1\n",
+    );
+
+    // Next to the other keys of the table if it has any.
+    edit(
+        "a.b.c = 1\nz = 1\na.d = 2\ny = 1\n",
+        |doc| {
+            table(doc, &["a"]).insert_i64("b", 5);
+            assert_eq!(keys(doc, &["a"]), ["d", "b"]);
+        },
+        "z = 1\na.d = 2\na.b = 5\ny = 1\n",
+    );
+}
+
+#[test]
+fn replace_last_key_with_table() {
+    edit(
+        "a.b.c = 1\nz = 1\n",
+        |doc| table(doc, &["a"]).insert_table("b").insert_i64("x", 5),
+        "z = 1\n\n[a.b]\nx = 5\n",
+    );
+    edit(
+        "[a.b]\ny = 1\n\n[z]\n",
+        |doc| table(doc, &["a"]).insert_table("b").insert_i64("x", 5),
+        "[a.b]\nx = 5\n\n[z]\n",
+    );
+    edit(
+        "[a.b]\ny = 1\n\n[z]\n",
+        |doc| table(doc, &["a"]).insert_i64("b", 5),
+        "[a]\nb = 5\n\n[z]\n",
+    );
+    edit(
+        "a.b.c = 1\n",
+        |doc| {
+            table(doc, &["a"])
+                .insert_implicit_table("b")
+                .insert_i64("x", 5);
+        },
+        "[a.b]\nx = 5\n",
+    );
+    edit(
+        "t = { a.b.c = 1 }\n",
+        |doc| {
+            table(doc, &["t", "a"]).insert_table("b").insert_i64("x", 5);
+        },
+        "t = { a.b = { x = 5 } }\n",
+    );
+}
+
+#[test]
+fn move_last_key_within_table() {
+    let rename = |doc: &mut Document, path: &[&str]| {
+        let mut table = table(doc, path);
+        let entry = table.take_entry("a").unwrap();
+        table.insert_entry("b", &entry).unwrap();
+        assert!(table.contains_key("b"));
+    };
+
+    edit(
+        "[repo.a]\nx = 1\n\n[z]\n",
+        |doc| rename(doc, &["repo"]),
+        "[z]\n\n[repo.b]\nx = 1\n",
+    );
+    edit(
+        "repo.a = 1 # a\n",
+        |doc| rename(doc, &["repo"]),
+        "repo.b = 1 # a\n",
+    );
+    edit(
+        "t = { x.y.a = 1 }\n",
+        |doc| rename(doc, &["t", "x", "y"]),
+        "t = { x.y.b = 1 }\n",
+    );
+
+    // Replacing the last key.
+    let entry = toml::from_slice("k = 2\n")
+        .unwrap()
+        .as_ref()
+        .as_table()
+        .and_then(|t| t.copy_entry("k"))
+        .unwrap();
+
+    edit(
+        "a.b.c = 1\nz = 1\n",
+        |doc| table(doc, &["a"]).insert_entry("b", &entry).unwrap(),
+        "z = 1\na.b = 2\n",
+    );
+}
+
+#[test]
+fn insert_entry_error_after_take() {
+    let headers = toml::from_slice("[t]\nb = 1\n")
+        .unwrap()
+        .as_ref()
+        .as_table()
+        .and_then(|t| t.copy_entry("t"))
+        .unwrap();
+
+    // The emptied table is not attached again by an entry which does not fit.
+    let mut doc = toml::from_slice("t = { x.a = 1, y = 2 }\n").unwrap();
+    let mut x = table(&mut doc, &["t", "x"]);
+    let entry = x.take_entry("a").unwrap();
+    let error = x.insert_entry("b", &headers).unwrap_err();
+    assert_eq!(*error.kind(), toml::ErrorKind::InlineHeaders);
+    x.insert_entry("b", &entry).unwrap();
+    assert_eq!(doc.to_string(), "t = { y = 2, x.b = 1 }\n");
+}
