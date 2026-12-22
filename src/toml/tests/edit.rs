@@ -1790,3 +1790,60 @@ fn insert_entry_error_after_take() {
     x.insert_entry("b", &entry).unwrap();
     assert_eq!(doc.to_string(), "t = { y = 2, x.b = 1 }\n");
 }
+
+#[test]
+fn push_into_emptied_array_of_tables() {
+    fn array<'a>(doc: &'a mut Document, path: &[&str], index: usize) -> toml::ArrayMut<'a> {
+        let a = table(doc, path).get_into_mut("a").unwrap();
+        let a = a.into_array_mut().unwrap().get_into_mut(index).unwrap();
+        let b = a.into_table_mut().unwrap().get_into_mut("b").unwrap();
+        b.into_array_mut().unwrap()
+    }
+
+    // It is written in the element it is in.
+    let input = "[[a]]\n[[a.b]]\nx = 1\n[[a]]\ny = 2\n";
+    let expected = "[[a]]\n\n[[a.b]]\nz = 3\n[[a]]\ny = 2\n";
+
+    edit_ordered(
+        input,
+        |doc| {
+            let mut b = array(doc, &[], 0);
+            b.clear();
+            b.push_table().insert_i64("z", 3);
+        },
+        expected,
+    );
+    edit_ordered(
+        input,
+        |doc| {
+            let mut b = array(doc, &[], 0);
+            assert!(b.remove(0));
+            b.push_table().insert_i64("z", 3);
+        },
+        expected,
+    );
+
+    // After the other sections of the element, before later keys.
+    edit_ordered(
+        "[[t.a]]\n[t.a.c]\nx = 1\n[[t.a.b]]\n[t.a.d]\n\n[[t.a]]\n",
+        |doc| {
+            let mut b = array(doc, &["t"], 0);
+            b.clear();
+            b.push_table().insert_i64("z", 3);
+            b.push_table().insert_i64("z", 4);
+        },
+        "[[t.a]]\n[t.a.c]\nx = 1\n\n[[t.a.b]]\nz = 3\n\n[[t.a.b]]\nz = 4\n[t.a.d]\n\n[[t.a]]\n",
+    );
+
+    // A top-level array keeps its place too.
+    edit_ordered(
+        "x = 1\n\n[[p]]\n\n[q]\n",
+        |doc| {
+            let p = root(doc).get_into_mut("p").unwrap();
+            let mut p = p.into_array_mut().unwrap();
+            p.clear();
+            p.push_table().insert_i64("z", 3);
+        },
+        "x = 1\n\n[[p]]\nz = 3\n\n[q]\n",
+    );
+}

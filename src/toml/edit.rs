@@ -1171,34 +1171,11 @@ impl Data {
         Some(value)
     }
 
-    /// Insert a new table at `key` and `index`: an inline table into an
-    /// inline table, else a table with a `[header]`. Returns the logical
-    /// table.
-    ///
-    /// The header goes before the first header written for the keys from
+    /// The index of the line where a header for a new key of `table` at
+    /// `index` goes: before the first header written for the keys from
     /// `index` on, else after the sections of `table` and its sub-tables.
-    pub(crate) fn insert_table(&mut self, table: Id, index: usize, key: &str) -> Option<Id> {
+    fn header_position(&self, table: Id, index: usize) -> Option<usize> {
         let (section, _) = self.section_of(table)?;
-
-        if let TableKind::Inline { .. } = self.kind(section)? {
-            let raw = self.new_inline_table();
-            let id = self.insert_value(table, index, key, raw)?;
-
-            return match self.get(id)? {
-                Raw::InlineTable { table, .. } => Some(*table),
-                _ => None,
-            };
-        }
-
-        if !self.attach(table) {
-            return None;
-        }
-
-        let mut path = self.path_of(table)?;
-        self.remove_entry(table, key, None);
-        path.push(key.into());
-
-        let (_, index) = self.entry_at(table, index)?;
 
         let mut later = match self.get(table)? {
             Raw::Table { entries, .. } => entries
@@ -1244,11 +1221,39 @@ impl Data {
                 matches!(item, Item::Table { table, .. } if later.contains(table)).then_some(n)
             });
 
-        let at = before.unwrap_or_else(|| {
+        Some(before.unwrap_or_else(|| {
             self.region_end(&self.subtree(section))
                 .and_then(|n| n.checked_add(1))
                 .unwrap_or(self.items.len())
-        });
+        }))
+    }
+
+    /// Insert a new table at `key` and `index`: an inline table into an
+    /// inline table, else a table with a `[header]`. Returns the logical
+    /// table.
+    pub(crate) fn insert_table(&mut self, table: Id, index: usize, key: &str) -> Option<Id> {
+        let (section, _) = self.section_of(table)?;
+
+        if let TableKind::Inline { .. } = self.kind(section)? {
+            let raw = self.new_inline_table();
+            let id = self.insert_value(table, index, key, raw)?;
+
+            return match self.get(id)? {
+                Raw::InlineTable { table, .. } => Some(*table),
+                _ => None,
+            };
+        }
+
+        if !self.attach(table) {
+            return None;
+        }
+
+        let mut path = self.path_of(table)?;
+        self.remove_entry(table, key, None);
+        path.push(key.into());
+
+        let (_, index) = self.entry_at(table, index)?;
+        let at = self.header_position(table, index)?;
 
         let id = self.insert(Raw::Table {
             entries: Vec::new(),
@@ -1623,7 +1628,8 @@ impl Data {
     /// Insert a table into an array of tables at `index`, or at the end if
     /// `index` is past it, or an inline table into an inline array. A new
     /// `[[header]]` goes before the header of the table at `index`, else
-    /// after the last one's section.
+    /// after the last one's section. The first one goes where the header of
+    /// a table at the key of the array would.
     pub(crate) fn insert_table_element(&mut self, array: Id, index: usize) -> Option<Id> {
         let (next, last, index) = match self.get(array)? {
             Raw::Array { .. } => {
@@ -1666,12 +1672,19 @@ impl Data {
             header.into()
         };
 
-        let at = match before {
-            Some((n, _)) => n,
-            None => self
-                .region_end(&self.subtree(array))
-                .and_then(|n| n.checked_add(1))
-                .unwrap_or(self.items.len()),
+        let at = if let Some((n, _)) = before {
+            n
+        } else if let Some(n) = self.region_end(&self.subtree(array)) {
+            n.checked_add(1)?
+        } else {
+            let (table, key) = self.parent_of(array)?;
+
+            let Raw::Table { entries, .. } = self.get(table)? else {
+                return None;
+            };
+
+            let after = entries.iter().position(|e| e.0 == key)?.checked_add(1)?;
+            self.header_position(table, after)?
         };
 
         let id = self.insert(Raw::Table {
@@ -1688,7 +1701,7 @@ impl Data {
         self.insert_item(at, item, "", true);
 
         if let Some(Raw::TableArray(tables)) = self.get_mut(array) {
-            tables.insert(index, id);
+            tables.insert(index.min(tables.len()), id);
         }
 
         Some(id)
