@@ -21,8 +21,8 @@ pub enum Chomp {
     /// break.
     #[default]
     Clip,
-    /// This is the `+` chomping indicator, which keeps any final line breaks as
-    /// they are considered apart of the content.
+    /// This is the `+` chomping indicator, which keeps all final line breaks as
+    /// part of the content.
     Keep,
 }
 
@@ -88,10 +88,12 @@ pub enum Block {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum Separator<'a> {
-    /// Automatically figure out which separator to use based on the last
-    /// element in the collection.
+    /// Automatically figure out which separator to use.
     ///
-    /// If this does not exist, a default separator of `" "` will be used.
+    /// In a mapping this is `" "`. In a sequence it is copied from a
+    /// neighbouring item: the last one when pushing, and the one at the index
+    /// when inserting. Without a neighbour it is `" "` in a block sequence and
+    /// nothing in a flow sequence.
     Auto,
     /// A custom separator.
     ///
@@ -706,7 +708,7 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// Coerce a number to help discriminate the value type borrowing from self.
+    /// Get the value as a [`Number`].
     ///
     /// # Examples
     ///
@@ -735,7 +737,7 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// Coerce a number to help discriminate the value type borrowing from self.
+    /// Convert the value into a [`Number`].
     ///
     /// # Examples
     ///

@@ -12,7 +12,7 @@ use crate::yaml::{Mapping, Number, Sequence, String, Value};
 pub enum Any<'a> {
     /// A null value.
     Null,
-    /// An boolean value.
+    /// A boolean value.
     Bool(bool),
     /// A number value.
     Number(Number<'a>),
@@ -22,7 +22,10 @@ pub enum Any<'a> {
     Mapping(Mapping<'a>),
     /// A [`Sequence`] value.
     Sequence(Sequence<'a>),
-    /// A raw unrecognized value.
+    /// Any other value, which is an alias such as `*anchor`. See
+    /// [`Value::alias`].
+    ///
+    /// [`Value::alias`]: crate::yaml::Value::alias
     Raw(Value<'a>),
 }
 
