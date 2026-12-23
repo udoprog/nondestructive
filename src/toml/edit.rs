@@ -1056,14 +1056,7 @@ impl Data {
             let id = if last {
                 table
             } else {
-                self.insert(Raw::Table {
-                    entries: Vec::new(),
-                    kind: TableKind::Dotted {
-                        section,
-                        path: path.get(..=n).unwrap_or_default().to_vec(),
-                        implicit,
-                    },
-                })
+                self.insert_parent(section, path.get(..=n).unwrap_or_default(), implicit)
             };
 
             let Some(entries) = self.entries_mut(current) else {
@@ -1088,6 +1081,40 @@ impl Data {
         }
 
         true
+    }
+
+    /// The dotted table at `path` in `section`, whose place is free: the one
+    /// last removed from there for being empty, so that its identifier stays
+    /// valid, or a new one.
+    fn insert_parent(&mut self, section: Id, path: &[Box<str>], implicit: bool) -> Id {
+        let emptied = self.find_last(|raw| match raw {
+            Raw::Table {
+                entries,
+                kind:
+                    TableKind::Dotted {
+                        section: s,
+                        path: p,
+                        ..
+                    },
+            } => entries.is_empty() && *s == section && p == path,
+            _ => false,
+        });
+
+        let raw = Raw::Table {
+            entries: Vec::new(),
+            kind: TableKind::Dotted {
+                section,
+                path: path.to_vec(),
+                implicit,
+            },
+        };
+
+        let Some(id) = emptied else {
+            return self.insert(raw);
+        };
+
+        self.replace(id, raw);
+        id
     }
 
     /// Insert a top-level item at `at`, so that it starts a line of its own.
@@ -1435,13 +1462,16 @@ impl Data {
         }
 
         let value = self.alloc(raw);
+        self.write_value(table, index, key, value)?;
+        Some(value)
+    }
 
-        let written = existing.is_some() && {
-            let written = self.write_over(table, key, value);
-            self.remove_entry(table, key, Some(value));
-            written
-        };
-
+    /// Write `value` at `key` and `index` of `table`, removing what is there.
+    /// Returns whether it was written over a line of what was removed, as
+    /// [`Data::write_over`] does.
+    fn write_value(&mut self, table: Id, index: usize, key: &str, value: Id) -> Option<bool> {
+        let written = self.write_over(table, key, value);
+        self.remove_entry(table, key, Some(value));
         let (next, index) = self.entry_at(table, index)?;
 
         if !written {
@@ -1449,6 +1479,56 @@ impl Data {
         }
 
         self.insert_key(table, index, key, value)?;
+        Some(written)
+    }
+
+    /// Replace anything at `key` of `table` with `raw`, along with the
+    /// comments directly above it and the one after it. It is written at
+    /// `index`, or in place if it was the last key of a dotted table.
+    pub(crate) fn replace_entry(
+        &mut self,
+        table: Id,
+        index: usize,
+        key: &str,
+        raw: Raw,
+    ) -> Option<Id> {
+        self.kind(table)?;
+        self.promote(table);
+
+        let value = self.alloc(raw);
+
+        if !self.write_value(table, index, key, value)? {
+            return Some(value);
+        }
+
+        let line = self
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::KeyValue { value: v, .. } if *v == value));
+
+        // An item of an inline table has no comments.
+        let Some(n) = line else {
+            return Some(value);
+        };
+
+        if let Some(item) = self.items.get_mut(n).filter(|_| n > 0) {
+            let prefix = item.prefix_mut();
+            let (tail, rest) = split_line(prefix);
+            let lines = after_line(prefix);
+
+            let mut out = String::from(tail);
+            out.push_str(newline_of(rest));
+            out.push_str(lines.get(..above(lines)).unwrap_or_default());
+            out.push_str(indent(rest));
+            *prefix = out.into();
+        }
+
+        let next = match self.items.get_mut(n.saturating_add(1)) {
+            Some(next) => next.prefix_mut(),
+            None => &mut self.suffix,
+        };
+
+        *next = split_line(next).1.into();
         Some(value)
     }
 

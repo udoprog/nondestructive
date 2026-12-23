@@ -1967,8 +1967,33 @@ fn move_last_key_within_table() {
     edit(
         "a.b.c = 1\nz = 1\n",
         |doc| table(doc, &["a"]).insert_entry("b", &entry).unwrap(),
-        "z = 1\na.b = 2\n",
+        "a.b = 2\nz = 1\n",
     );
+    edit(
+        "[t]\nx = { a.b.c = 1, z = 1 }\n",
+        |doc| {
+            table(doc, &["t", "x", "a"])
+                .insert_entry("b", &entry)
+                .unwrap();
+        },
+        "[t]\nx = { a.b = 2, z = 1 }\n",
+    );
+
+    // Its comments are replaced too, but not those set apart from it.
+    let entry = toml::from_slice("# new\nk = 2 # two\n")
+        .unwrap()
+        .as_ref()
+        .as_table()
+        .and_then(|t| t.copy_entry("k"))
+        .unwrap();
+
+    for line in ["a.b = 1", "a.b.c = 1", "a.b.c = 1 # one\na.b.d = 1"] {
+        edit(
+            &format!("y = 1 # y\n\n# apart\n\n# old\n{line} # c\n# z\nz = 1\n"),
+            |doc| table(doc, &["a"]).insert_entry("b", &entry).unwrap(),
+            "y = 1 # y\n\n# apart\n\n# new\na.b = 2 # two\n# z\nz = 1\n",
+        );
+    }
 }
 
 #[test]
@@ -2172,6 +2197,34 @@ fn emptied_table_is_attached_unless_replaced() {
         },
         "x.q = 1\nx.y = 5\n",
     );
+}
+
+#[test]
+fn emptied_parents_are_attached_again() {
+    for (input, expected) in [
+        ("[a.b.c]\n", "[a]\ny = 2\n\n[a.b]\nx = 1\n"),
+        ("a.b.c = 1\n", "a.b.x = 1\na.y = 2\n"),
+        ("t = { a.b.c = 1 }\n", "t = { a.b.x = 1, a.y = 2 }\n"),
+    ] {
+        edit(
+            input,
+            |doc| {
+                let path: &[&str] = if input.starts_with('t') { &["t"] } else { &[] };
+                let mut outer = table(doc, path);
+                let mut a = outer.get_mut("a").unwrap().into_table_mut().unwrap();
+                let outer_id = a.id();
+                let mut b = a.get_mut("b").unwrap().into_table_mut().unwrap();
+                let inner_id = b.id();
+                b.clear();
+
+                let mut b = doc.value_mut(inner_id).into_table_mut().unwrap();
+                b.insert_i64("x", 1);
+                let mut a = doc.value_mut(outer_id).into_table_mut().unwrap();
+                a.insert_i64("y", 2);
+            },
+            expected,
+        );
+    }
 }
 
 #[test]

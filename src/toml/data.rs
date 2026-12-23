@@ -241,6 +241,12 @@ impl Data {
         self.values.iter_mut()
     }
 
+    /// The value added last of those matching `f`.
+    pub(crate) fn find_last(&self, f: impl Fn(&Raw) -> bool) -> Option<Id> {
+        let n = self.values.iter().rposition(f)?;
+        Some(Id(NonZeroUsize::MIN.saturating_add(n)))
+    }
+
     #[inline]
     pub(crate) fn get_mut(&mut self, id: Id) -> Option<&mut Raw> {
         self.values.get_mut(id.index())

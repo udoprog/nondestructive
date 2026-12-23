@@ -437,8 +437,6 @@ impl Data {
         }
 
         let nl = self.newline();
-        data.remove_entry(table, key, None);
-
         let mut texts = Vec::new();
 
         if !entry.lines.is_empty() {
@@ -448,7 +446,7 @@ impl Data {
             };
 
             let id = data
-                .insert_value(table, index, key, placeholder)
+                .replace_entry(table, index, key, placeholder)
                 .ok_or(Error::new(0..0, ErrorKind::NoBody))?;
             let (section, mut path) = data
                 .section_of(table)
@@ -484,6 +482,7 @@ impl Data {
 
         if !entry.headers.is_empty() {
             let (at, name) = if entry.lines.is_empty() {
+                data.remove_entry(table, key, None);
                 (index, key)
             } else {
                 (index.saturating_add(1), DUMMY)
