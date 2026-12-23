@@ -149,6 +149,18 @@ impl Key {
     }
 }
 
+/// A parsed key of a flow entry.
+struct FlowKey {
+    /// The key as text, written verbatim.
+    string: raw::String,
+    /// Where the properties of the key start, which are before `start`.
+    props: usize,
+    /// Where the text of the key starts, after any `?` indicator.
+    start: usize,
+    /// The cursor is at the `:` of its value.
+    separator: bool,
+}
+
 /// How a parsed document ended.
 struct DocumentEnd {
     /// The document has an explicit start or any content.
@@ -759,35 +771,11 @@ impl<'a> Parser<'a> {
     ///
     /// A key with properties, or one which is an alias, also gets a node.
     fn implicit_key(&mut self, props: Option<usize>, start: usize, string: &raw::String) -> Key {
-        let alias = self.input.get(start) == Some(&b'*');
-
-        if props.is_none() && !alias {
-            return Key::text(string.clone());
-        }
-
         let props = props.unwrap_or(start);
-        let prefix = self
-            .data
-            .insert_str(self.input.get(props..start).unwrap_or_default());
 
-        let raw = if alias {
-            let name = self
-                .data
-                .str(string.id)
-                .get(1..)
-                .unwrap_or_default()
-                .to_vec();
-            let name = self.data.insert_str(trim_end(&name));
-            Raw::Alias(raw::Alias { name })
-        } else {
-            Raw::String(raw::String::new(
-                raw::RawStringKind::Bare,
-                string.id,
-                string.id,
-            ))
+        let Some(node) = self.key_node(props, start, string.id) else {
+            return Key::text(string.clone());
         };
-
-        let node = self.data.insert(raw, prefix, None);
 
         let string = if props == start {
             string.clone()
@@ -801,6 +789,30 @@ impl<'a> Parser<'a> {
             no_value: None,
             explicit: false,
         }
+    }
+
+    /// Construct the node of a key with the text `string` starting at `start`,
+    /// if it has properties, which start at `props`, or is an alias.
+    fn key_node(&mut self, props: usize, start: usize, string: StringId) -> Option<Id> {
+        let alias = self.input.get(start) == Some(&b'*');
+
+        if props == start && !alias {
+            return None;
+        }
+
+        let prefix = self
+            .data
+            .insert_str(self.input.get(props..start).unwrap_or_default());
+
+        let raw = if alias {
+            let name = self.data.str(string).get(1..).unwrap_or_default().to_vec();
+            let name = self.data.insert_str(trim_end(&name));
+            Raw::Alias(raw::Alias { name })
+        } else {
+            Raw::String(raw::String::new(raw::RawStringKind::Bare, string, string))
+        };
+
+        Some(self.data.insert(raw, prefix, None))
     }
 
     /// Construct the block mapping starting with `key`, which starts at
@@ -1472,23 +1484,13 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek1(), b'}' | EOF) {
             self.check_depth(open, open.wrapping_add(1))?;
 
-            let props = self.n;
-
-            if self.line_properties()?.is_some() {
-                self.skip_ws();
-            }
-
-            let key_start = self.n;
-
-            let Some((mut key, separator)) = self.flow_key()? else {
+            let Some(key) = self.flow_key()? else {
                 return Err(Error::new(start..self.n, ErrorKind::BadMappingSeparator));
             };
 
-            if props != key_start {
-                key = self.key_with_properties(props, &key);
-            }
-
+            let FlowKey { separator, .. } = key;
             let item_id = self.placeholder(item_prefix, Some(id));
+            let key_node = self.flow_key_node(&key, item_id);
 
             let (value, next_prefix) = if separator {
                 self.flow_value(item_id)?
@@ -1512,11 +1514,11 @@ impl<'a> Parser<'a> {
             self.data.replace(
                 item_id,
                 raw::MappingItem {
-                    key,
+                    key: key.string,
                     value,
                     separator_prefix,
                     key_only: !separator,
-                    key_node: None,
+                    key_node,
                 },
             );
 
@@ -1851,15 +1853,16 @@ impl<'a> Parser<'a> {
             self.skip_ws();
         }
 
-        let key_start = self.n;
         let explicit = matches!(self.peek(), [b'?', ws_or_flow!()]);
+        self.n = start;
 
         // An implicit key in a flow sequence is restricted to a single line.
-        let (key, separator) = match self.flow_key()? {
-            Some((key, true)) if explicit || !self.string(start).contains(&raw::NEWLINE) => {
-                (key, true)
+        let key = match self.flow_key()? {
+            Some(key)
+                if explicit || key.separator && !self.string(start).contains(&raw::NEWLINE) =>
+            {
+                key
             }
-            Some((key, false)) if explicit => (key, false),
             _ => {
                 self.n = start;
                 return self.value(&State::new(prefix).with_parent(item).with_inline());
@@ -1868,15 +1871,11 @@ impl<'a> Parser<'a> {
 
         self.enter_at_key(start)?;
 
-        let key = if start == key_start {
-            key
-        } else {
-            self.key_with_properties(start, &key)
-        };
-
+        let FlowKey { separator, .. } = key;
         let empty = self.data.insert_str("");
         let mapping = self.placeholder(prefix, Some(item));
         let pair = self.placeholder(empty, Some(mapping));
+        let key_node = self.flow_key_node(&key, pair);
 
         let (value, ws) = if separator {
             self.flow_value(pair)?
@@ -1888,11 +1887,11 @@ impl<'a> Parser<'a> {
         self.data.replace(
             pair,
             raw::MappingItem {
-                key,
+                key: key.string,
                 value,
                 separator_prefix: empty,
                 key_only: !separator,
-                key_node: None,
+                key_node,
             },
         );
 
@@ -1921,38 +1920,78 @@ impl<'a> Parser<'a> {
         self.value(&State::new(prefix).with_parent(item).with_inline())
     }
 
-    /// Process an implicit key of a flow entry.
+    /// Construct the node of the key of the flow entry `item`, if it has one.
+    fn flow_key_node(&mut self, key: &FlowKey, item: Id) -> Option<Id> {
+        let node = self.key_node(key.props, key.start, key.string.id)?;
+        self.data.set_parent(node, item);
+        Some(node)
+    }
+
+    /// Process the key of a flow entry, with its properties.
+    ///
+    /// See [`Parser::flow_key_text`] for what is returned.
+    fn flow_key(&mut self) -> Result<Option<FlowKey>> {
+        let outer = self.n;
+
+        if self.line_properties()?.is_some() {
+            self.skip_ws();
+        }
+
+        let indicator = self.n;
+
+        while matches!(self.peek(), [b'?', ws_or_flow!()]) {
+            self.bump(1);
+            self.skip_ws();
+        }
+
+        let explicit = self.n != indicator;
+        let props = if explicit { self.n } else { outer };
+
+        if explicit && self.line_properties()?.is_some() {
+            self.skip_ws();
+        }
+
+        let start = self.n;
+
+        let (string, separator) = if explicit
+            && (self.is_eof()
+                || matches!(self.peek(), [b',' | b']' | b'}', _] | [b':', ws_or_flow!()]))
+        {
+            let empty = self.data.insert_str("");
+            let string = raw::String::new(raw::RawStringKind::Bare, empty, empty);
+            (string, self.peek1() == b':')
+        } else if let Some(key) = self.flow_key_text()? {
+            key
+        } else {
+            self.n = outer;
+            return Ok(None);
+        };
+
+        let string = if start == outer {
+            string
+        } else {
+            self.key_with_properties(outer, &string)
+        };
+
+        Ok(Some(FlowKey {
+            string,
+            props,
+            start,
+            separator,
+        }))
+    }
+
+    /// Process the text of a key of a flow entry.
     ///
     /// Returns the key and `true` with the cursor at its `:` separator, which
     /// may follow on a later line. A scalar not followed by `:` is returned
     /// with `false` and the cursor at its end, since it is a key with an empty
     /// value in a flow mapping. Returns `None` with the cursor restored if the
     /// entry is neither.
-    fn flow_key(&mut self) -> Result<Option<(raw::String, bool)>> {
+    fn flow_key_text(&mut self) -> Result<Option<(raw::String, bool)>> {
         let start = self.n;
 
         match self.peek() {
-            [b'?', ws_or_flow!()] => {
-                while matches!(self.peek(), [b'?', ws_or_flow!()]) {
-                    self.bump(1);
-                    self.skip_ws();
-                }
-
-                let (id, separator) = if self.is_eof()
-                    || matches!(self.peek(), [b',' | b']' | b'}', _] | [b':', ws_or_flow!()])
-                {
-                    (self.data.insert_str(""), self.peek1() == b':')
-                } else if let Some((key, separator)) = self.flow_key()? {
-                    (key.id, separator)
-                } else {
-                    self.n = start;
-                    return Ok(None);
-                };
-
-                let original = self.data.insert_str(self.string(start));
-                let key = raw::String::new(raw::RawStringKind::Original, id, original);
-                Ok(Some((key, separator)))
-            }
             [b':', ws_or_flow!()] => {
                 let key = self.data.insert_str("");
                 Ok(Some((

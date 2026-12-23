@@ -89,8 +89,7 @@ struct Aliases {
     /// The value each alias refers to, which is the same as what
     /// [`Value::resolve_alias`] finds.
     targets: HashMap<Id, Id>,
-    /// The scalars which keys refer to, by the value of their entry. An alias
-    /// used as a key in a flow mapping is only text and has no identifier.
+    /// The scalars which keys refer to, by the value of their entry.
     keys: HashMap<Id, Id>,
     max_expansion: usize,
 }
@@ -182,22 +181,10 @@ impl Aliases {
 
 /// The name of the anchor a key refers to, if it is an alias.
 fn key_alias<'a>(data: &'a Data, item: &raw::MappingItem) -> Option<&'a BStr> {
-    if let Some(node) = item.key_node {
-        return match data.raw(node) {
-            Raw::Alias(raw) => Some(data.str(raw.name)),
-            _ => None,
-        };
+    match data.raw(item.key_node?) {
+        Raw::Alias(raw) => Some(data.str(raw.name)),
+        _ => None,
     }
-
-    if matches!(
-        item.key.kind,
-        raw::RawStringKind::Single | raw::RawStringKind::Double
-    ) || !data.str(item.key.original).starts_with(b"*")
-    {
-        return None;
-    }
-
-    data.str(item.key.id).strip_prefix(b"*").map(BStr::new)
 }
 
 /// The size of a value, not counting what is in a collection.

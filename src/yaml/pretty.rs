@@ -680,7 +680,7 @@ where
                         !has_comment(self.data.prefix(item))
                             && !has_comment(self.data.str(it.separator_prefix))
                             && !has_comment(self.data.prefix(it.value))
-                            && it.key_node.is_none()
+                            && (m.is_flow() || it.key_node.is_none())
                             && is_flow_text(&self.scalar(&it.key, true), true)
                             && (m.is_flow() || !self.scalar(&it.key, true).starts_with(b":"))
                             && (m.is_flow() || !self.is_colon_scalar(it.value))

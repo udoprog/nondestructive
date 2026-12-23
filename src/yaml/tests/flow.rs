@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
@@ -290,4 +291,58 @@ fn collection_keys() -> Result<()> {
     assert_eq!(root.get("{d: e}").and_then(|v| v.as_str()), Some("f"));
     assert_eq!(doc.to_string(), "[a, b]: c\n{d: e}: f\n");
     Ok(())
+}
+
+/// Keys with properties and keys which are aliases have a node, as in block
+/// mappings.
+#[test]
+fn key_nodes() -> Result<()> {
+    for input in [
+        "{&a one: 1, b: *a}",
+        "[&a one: 1, *a]",
+        "{? &a one : 1, b: *a}",
+        "[? &a one : 1, *a]",
+        "{&a 'one': 1, *a : 2}",
+        "{&a one, b: *a}",
+        "[{!t &a one: 1}, {*a : 2}]",
+        "[? *b , &a one: 1, *a : 2]",
+        "&a one: 1\nb: *a\n",
+    ] {
+        let doc = yaml::from_slice(input)?;
+        assert_eq!(doc.to_string(), input);
+
+        let mut aliases = Vec::new();
+        collect(doc.as_ref(), &mut aliases);
+        let last = aliases.last().context("missing alias")?;
+        let found = last
+            .resolve_alias()
+            .with_context(|| format!("not found: {input}"))?;
+        assert_eq!(found.as_str(), Some("one"), "{input}");
+    }
+
+    let doc = yaml::from_slice("{&a one: 1, two: 2, *a : 3}")?;
+    let root = doc.as_ref().as_mapping().context("not a mapping")?;
+    assert_eq!(root.get("one").and_then(|v| v.as_u32()), Some(1));
+    let nodes = root.entries().map(|(key, _)| key.as_value().is_some());
+    assert!(nodes.eq([true, false, true]));
+    Ok(())
+}
+
+fn collect<'a>(value: yaml::Value<'a>, out: &mut Vec<yaml::Value<'a>>) {
+    if value.alias().is_some() {
+        out.push(value);
+    }
+
+    if let Some(mapping) = value.as_mapping() {
+        for (key, value) in mapping.entries() {
+            out.extend(key.as_value().filter(|key| key.alias().is_some()));
+            collect(value, out);
+        }
+    }
+
+    if let Some(sequence) = value.as_sequence() {
+        for value in sequence {
+            collect(value, out);
+        }
+    }
 }
