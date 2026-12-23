@@ -397,6 +397,22 @@ pub enum ErrorKind {
     /// assert_eq!(&INPUT[error.span()], "\"a\nb\"");
     /// ```
     MultilineImplicitKey,
+    /// Values nested too deeply: a value may be inside of at most 128 mappings
+    /// and sequences, counting the root. The span covers the start of the
+    /// collection whose values are too deep.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use nondestructive::yaml;
+    ///
+    /// let input = "[".repeat(129) + "1" + &"]".repeat(129);
+    ///
+    /// let error = yaml::from_slice(&input).unwrap_err();
+    /// assert_eq!(*error.kind(), yaml::ErrorKind::TooDeep);
+    /// assert_eq!(error.span(), 128..129);
+    /// ```
+    TooDeep,
 }
 
 impl fmt::Display for ErrorKind {
@@ -423,6 +439,7 @@ impl fmt::Display for ErrorKind {
             ErrorKind::DuplicateProperty => write!(f, "duplicate node property"),
             ErrorKind::AliasWithProperties => write!(f, "alias with properties"),
             ErrorKind::MultilineImplicitKey => write!(f, "multi-line implicit key"),
+            ErrorKind::TooDeep => write!(f, "values nested too deeply"),
         }
     }
 }

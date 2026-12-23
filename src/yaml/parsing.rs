@@ -12,6 +12,10 @@ type Result<T, E = Error> = core::result::Result<T, E>;
 
 const EOF: u8 = b'\0';
 
+/// Values inside of more collections than this are rejected rather than
+/// risking the stack.
+const MAX_DEPTH: usize = 128;
+
 /// Ascii whitespace matching.
 macro_rules! other_ws {
     ($($pat:pat_param)|*) => {
@@ -171,6 +175,8 @@ pub(crate) struct Parser<'a> {
     /// The named tag handles (`!name!`) declared by `%TAG` directives of the
     /// current document.
     handles: Vec<&'a [u8]>,
+    /// How many collections the cursor is inside of.
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -182,7 +188,36 @@ impl<'a> Parser<'a> {
             input,
             n: 0,
             handles: Vec::new(),
+            depth: 0,
         }
+    }
+
+    /// Enter a collection.
+    fn enter(&mut self) {
+        self.depth = self.depth.wrapping_add(1);
+    }
+
+    /// Check that the values of the collection which was entered last are not
+    /// too deep. Its first token is written from `start` to `end`.
+    fn check_depth(&self, start: usize, end: usize) -> Result<()> {
+        if self.depth > MAX_DEPTH {
+            return Err(Error::new(start..end, ErrorKind::TooDeep));
+        }
+
+        Ok(())
+    }
+
+    /// Enter a block mapping or a pair, with the cursor after its first key,
+    /// which starts at `start`, or at the indicator the key starts with.
+    fn enter_at_key(&mut self, start: usize) -> Result<()> {
+        self.enter();
+        let len = trim_end(self.string(start)).len().max(1);
+        self.check_depth(start, start.wrapping_add(len))
+    }
+
+    /// Leave a collection entered through [`Parser::enter`].
+    fn leave(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     /// Parse a single document, which must span the whole input.
@@ -1324,6 +1359,8 @@ impl<'a> Parser<'a> {
 
     /// Parse an inline sequence.
     fn inline_sequence(&mut self, s: &State) -> Result<Id> {
+        let start = self.n;
+        self.enter();
         let id = self.placeholder(s.prefix, s.parent);
 
         self.bump(1);
@@ -1333,6 +1370,8 @@ impl<'a> Parser<'a> {
         let mut item_prefix = self.ws();
 
         while !matches!(self.peek1(), b']' | EOF) {
+            self.check_depth(start, start.wrapping_add(1))?;
+
             if self.peek1() == b',' {
                 return Err(Error::new(
                     self.n..self.n.wrapping_add(1),
@@ -1394,11 +1433,14 @@ impl<'a> Parser<'a> {
             },
         );
 
+        self.leave();
         Ok(id)
     }
 
     /// Parse an inline mapping.
     fn inline_mapping(&mut self, s: &State) -> Result<Id> {
+        let open = self.n;
+        self.enter();
         let id = self.placeholder(s.prefix, s.parent);
         self.bump(1);
 
@@ -1408,6 +1450,8 @@ impl<'a> Parser<'a> {
         let mut item_prefix = self.ws();
 
         while !matches!(self.peek1(), b'}' | EOF) {
+            self.check_depth(open, open.wrapping_add(1))?;
+
             let props = self.n;
 
             if self.line_properties()?.is_some() {
@@ -1484,11 +1528,15 @@ impl<'a> Parser<'a> {
             },
         );
 
+        self.leave();
         Ok(id)
     }
 
     /// Parse a sequence.
     fn sequence(&mut self, s: &State) -> Result<(Id, Option<StringId>)> {
+        self.enter();
+        self.check_depth(self.n, self.n.wrapping_add(1))?;
+
         let empty = self.data.insert_str("");
         let mapping_id = self.placeholder(s.prefix, s.parent);
 
@@ -1551,6 +1599,7 @@ impl<'a> Parser<'a> {
             },
         );
 
+        self.leave();
         Ok((mapping_id, previous_ws))
     }
 
@@ -1579,6 +1628,8 @@ impl<'a> Parser<'a> {
                 .replace_with(mapping_id, separator, Raw::Null(raw::Null::Empty));
             return Ok((mapping_id, Some(s.prefix)));
         }
+
+        self.enter_at_key(start)?;
 
         let key = match key {
             Some(key) => key,
@@ -1657,6 +1708,7 @@ impl<'a> Parser<'a> {
             },
         );
 
+        self.leave();
         Ok((mapping_id, previous_ws))
     }
 
@@ -1805,6 +1857,8 @@ impl<'a> Parser<'a> {
             }
         };
 
+        self.enter_at_key(start)?;
+
         let key = if start == key_start {
             key
         } else {
@@ -1842,6 +1896,7 @@ impl<'a> Parser<'a> {
             },
         );
 
+        self.leave();
         Ok((mapping, ws))
     }
 
@@ -1869,8 +1924,10 @@ impl<'a> Parser<'a> {
 
         match self.peek() {
             [b'?', ws_or_flow!()] => {
-                self.bump(1);
-                self.skip_ws();
+                while matches!(self.peek(), [b'?', ws_or_flow!()]) {
+                    self.bump(1);
+                    self.skip_ws();
+                }
 
                 let (id, separator) = if self.is_eof()
                     || matches!(self.peek(), [b',' | b']' | b'}', _] | [b':', ws_or_flow!()])

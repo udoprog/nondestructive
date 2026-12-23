@@ -54,6 +54,16 @@
 //!
 //! <br>
 //!
+//! ## Nesting
+//!
+//! A value may be inside of at most 128 mappings and sequences, counting the
+//! root: the `1` in `a: [1]` is inside of a mapping and a sequence. Input
+//! nested deeper is rejected with [`ErrorKind::TooDeep`]. Edits, such as
+//! [`ValueMut::make_sequence`], keep working past the limit, but the document
+//! they write is not parsed again.
+//!
+//! <br>
+//!
 //! ## Pretty printing
 //!
 //! A document is written back exactly as it was parsed. To write it with a
@@ -234,7 +244,8 @@ mod serde_hint {
 ///
 /// # Errors
 ///
-/// Errors in case the document cannot be parsed as YAML.
+/// Errors in case the document cannot be parsed as YAML, such as values
+/// nested deeper than the limit of 128, see [`ErrorKind::TooDeep`].
 ///
 /// # Examples
 ///
@@ -265,7 +276,8 @@ where
 ///
 /// # Errors
 ///
-/// Errors in case the stream cannot be parsed as YAML.
+/// Errors in case the stream cannot be parsed as YAML, such as values nested
+/// deeper than the limit of 128, see [`ErrorKind::TooDeep`].
 ///
 /// # Examples
 ///
