@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::string::String;
 
 use anyhow::{Context, Result};
-use serde::de::{DeserializeOwned, IgnoredAny, IntoDeserializer};
-use serde::Deserialize;
+use serde::de::{DeserializeOwned, IgnoredAny, IntoDeserializer, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_yaml::Value;
 
 use crate::yaml;
@@ -733,4 +733,114 @@ fn alias_expansion_size() -> Result<()> {
         &vec![vec!["x".to_string(); 500]; 501],
     );
     Ok(())
+}
+
+#[test]
+fn leftover_elements() -> Result<()> {
+    #[derive(Debug, Deserialize)]
+    #[allow(unused)]
+    struct Tuple(u32, u32);
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Two {
+        a: u32,
+        b: u32,
+    }
+
+    const ERROR: &str = "invalid length 3, expected sequence of 2 elements";
+
+    for source in ["[1, 2, 3]", "- 1\n- 2\n- 3\n"] {
+        for error in [
+            read_error::<(u32, u32)>(source),
+            read_error::<[u32; 2]>(source),
+            read_error::<Tuple>(source),
+            // Unlike `serde_yaml`, a struct can be read from a sequence.
+            read_error::<Two>(source),
+        ] {
+            assert_eq!(error, ERROR, "{source:?}");
+        }
+    }
+
+    assert_eq!(
+        read_error::<(u32,)>("[1, 2]"),
+        "invalid length 2, expected sequence of 1 element"
+    );
+
+    let doc = yaml::from_slice("[1, 2]")?;
+    let two = Two::deserialize(doc.into_deserializer())?;
+    assert_eq!(two, Two { a: 1, b: 2 });
+
+    for source in ["Point: [1, 2, 3]", "Circle: [1, 2]"] {
+        let doc = yaml::from_slice(source)?;
+        let error = Shape::deserialize(doc.into_deserializer()).unwrap_err();
+        assert!(error.to_string().starts_with("invalid length"), "{error}");
+    }
+
+    // All of a sequence is read when it is ignored.
+    assert_reads::<(u32, IgnoredElements)>("[1, [2, 3]]", &(1, IgnoredElements));
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+struct IgnoredElements;
+
+impl<'de> Deserialize<'de> for IgnoredElements {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        IgnoredAny::deserialize(deserializer).map(|_| IgnoredElements)
+    }
+}
+
+#[test]
+fn leftover_entries() {
+    /// Reads a single entry of a mapping, and its value if `VALUE` is set.
+    #[derive(Debug)]
+    struct First<const VALUE: bool>;
+
+    impl<'de, const VALUE: bool> Deserialize<'de> for First<VALUE> {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_map(First)
+        }
+    }
+
+    impl<'de, const VALUE: bool> Visitor<'de> for First<VALUE> {
+        type Value = Self;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a mapping")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            map.next_key::<String>()?;
+
+            if VALUE {
+                map.next_value::<u32>()?;
+            }
+
+            Ok(self)
+        }
+    }
+
+    assert_eq!(
+        read_error::<First<true>>("{a: 1, b: 2}"),
+        "invalid length 2, expected map containing 1 entry"
+    );
+
+    let doc = yaml::from_slice("{a: 1}").unwrap();
+    First::<true>::deserialize(doc.into_deserializer()).unwrap();
+
+    // The value is left behind.
+    let error = First::<false>::deserialize(doc.into_deserializer()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid length 1, expected map containing 0 entries"
+    );
 }

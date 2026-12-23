@@ -1,6 +1,8 @@
+use core::fmt;
+
 use bstr::{BStr, ByteSlice};
 use serde::de::{
-    self, EnumAccess, Error as _, IntoDeserializer, MapAccess, SeqAccess, Unexpected,
+    self, EnumAccess, Error as _, Expected, IntoDeserializer, MapAccess, SeqAccess, Unexpected,
     VariantAccess, Visitor,
 };
 use serde::Deserializer;
@@ -96,14 +98,31 @@ impl<'de> Node<'de, '_> {
     where
         V: Visitor<'de>,
     {
-        visitor.visit_map(MappingIter::new(self.enter()?, mapping.into_iter()))
+        let len = mapping.len();
+        let mut iter = MappingIter::new(self.enter()?, mapping.into_iter());
+        let value = visitor.visit_map(&mut iter)?;
+
+        if iter.read < len {
+            return Err(Error::invalid_length(len, &ExpectedMapping(iter.read)));
+        }
+
+        Ok(value)
     }
 
     fn visit_sequence<V>(self, sequence: Sequence<'de>, visitor: V) -> Result<V::Value, Error>
     where
         V: Visitor<'de>,
     {
-        visitor.visit_seq(SequenceIter::new(self.enter()?, sequence.into_iter()))
+        let len = sequence.len();
+        let mut iter = SequenceIter::new(self.enter()?, sequence.into_iter());
+        let value = visitor.visit_seq(&mut iter)?;
+        let read = len.saturating_sub(iter.iter.len());
+
+        if read < len {
+            return Err(Error::invalid_length(len, &ExpectedSequence(read)));
+        }
+
+        Ok(value)
     }
 }
 
@@ -655,10 +674,36 @@ impl<'de> VariantAccess<'de> for Value<'de> {
     }
 }
 
+/// How many elements a visitor read out of a sequence with more in it.
+struct ExpectedSequence(usize);
+
+impl Expected for ExpectedSequence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            1 => write!(f, "sequence of 1 element"),
+            len => write!(f, "sequence of {len} elements"),
+        }
+    }
+}
+
+/// How many entries a visitor read out of a mapping with more in it.
+struct ExpectedMapping(usize);
+
+impl Expected for ExpectedMapping {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            1 => write!(f, "map containing 1 entry"),
+            len => write!(f, "map containing {len} entries"),
+        }
+    }
+}
+
 struct MappingIter<'de, 's> {
     node: Node<'de, 's>,
     iter: mapping::Iter<'de>,
     value: Option<Value<'de>>,
+    /// How many entries have had both their key and value read.
+    read: usize,
 }
 
 impl<'de, 's> MappingIter<'de, 's> {
@@ -668,6 +713,7 @@ impl<'de, 's> MappingIter<'de, 's> {
             node,
             iter,
             value: None,
+            read: 0,
         }
     }
 }
@@ -698,6 +744,7 @@ impl<'de> MapAccess<'de> for MappingIter<'de, '_> {
             return Err(Error::custom("missing value"));
         };
 
+        self.read = self.read.saturating_add(1);
         seed.deserialize(self.node.child(value)?)
     }
 }
