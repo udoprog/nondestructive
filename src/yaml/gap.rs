@@ -98,6 +98,17 @@ impl Data {
         }
     }
 
+    /// The value of the block scalar `id` ends in, if it keeps the empty lines
+    /// after it.
+    pub(crate) fn kept_block(&self, id: Id) -> Option<StringId> {
+        let (id, block) = self.last_block(id)?;
+
+        match self.raw(id) {
+            Raw::String(string) if block.chomp == Some(b'+') => Some(string.id),
+            _ => None,
+        }
+    }
+
     /// How much of `text`, which follows the entry or value `id`, belongs to
     /// it.
     fn rest_len(&self, id: Id, text: &[u8], suffix: bool) -> usize {

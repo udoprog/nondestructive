@@ -9,6 +9,7 @@ use std::io;
 use bstr::BStr;
 
 use crate::yaml::data::{Data, Id};
+use crate::yaml::gap::BlockScalar;
 use crate::yaml::raw::{self, Null, Raw, RawStringKind, BOM, NEWLINE, SPACE};
 use crate::yaml::sink::{FmtSink, IoSink, Sink};
 use crate::yaml::{Document, Stream};
@@ -482,7 +483,16 @@ where
         match style {
             Style::Block => self.block(root, 0, false)?,
             Style::Empty => {}
-            Style::Flow => self.content(root, ROOT, false)?,
+            Style::Flow => {
+                // Indented, a plain scalar is no document marker.
+                if let Raw::String(string) = raw {
+                    if self.line_start && is_marker(&self.scalar(string, false)) {
+                        self.write(&[SPACE])?;
+                    }
+                }
+
+                self.content(root, ROOT, false)?;
+            }
         }
 
         self.finish(suffix)
@@ -672,6 +682,8 @@ where
                             && !has_comment(self.data.prefix(it.value))
                             && it.key_node.is_none()
                             && is_flow_text(&self.scalar(&it.key, true), true)
+                            && (m.is_flow() || !self.scalar(&it.key, true).starts_with(b":"))
+                            && (m.is_flow() || !self.is_colon_scalar(it.value))
                             && (matches!(self.data.raw(it.value), Raw::Null(Null::Empty))
                                 || self.flowable(it.value))
                     })
@@ -695,10 +707,17 @@ where
                         !has_comment(self.data.prefix(item))
                             && !has_comment(self.data.str(it.separator_prefix))
                             && !has_comment(self.data.prefix(it.value))
+                            && (is_flow || !self.is_colon_scalar(it.value))
                             && self.flowable(it.value)
                     })
             }
         }
+    }
+
+    /// Test if `id` is a scalar whose text starts with `:`, which libyaml does
+    /// not read in a flow collection.
+    fn is_colon_scalar(&self, id: Id) -> bool {
+        matches!(self.data.raw(id), Raw::String(s) if self.scalar(s, true).starts_with(b":"))
     }
 
     /// Test if the flow collection `id` can be written in block style.
@@ -857,9 +876,22 @@ where
         let key = self.scalar(&item.key, false);
 
         if item.key_node.is_none() || !key.starts_with(b"?") {
-            self.write(&key)?;
+            if indent == 0 && is_marker(&key) {
+                let quoted = raw::key_kind(self.data.str(item.key.id), false);
+                raw::String::new(quoted, item.key.id, item.key.id)
+                    .write(self.data, &mut self.out)?;
+                self.line_start = false;
+            } else {
+                self.write(&key)?;
+            }
+
             return Ok(true);
         }
+
+        let separator = item.has_separator(self.data);
+
+        // The scalar at the end of the key, if it keeps its final empty lines.
+        let kept = item.key_node.and_then(|id| self.data.kept_block(id));
 
         // An explicit key is shifted along with its mapping, with the `:`
         // of a value on a line of its own.
@@ -869,14 +901,26 @@ where
             self.write(trim_end(first))?;
         }
 
-        for line in lines {
-            if !trim(line).is_empty() {
-                self.write(self.newline)?;
-                self.shifted(line, original.unwrap_or(0), indent)?;
-            }
+        let mut lines = lines.collect::<Vec<_>>();
+
+        // The last line is the one the `:` is on.
+        if separator && lines.last().is_some_and(|line| trim(line).is_empty()) {
+            lines.pop();
         }
 
-        let separator = item.has_separator(self.data);
+        while kept.is_none() && lines.last().is_some_and(|line| trim(line).is_empty()) {
+            lines.pop();
+        }
+
+        // Empty lines can be part of a scalar.
+        for line in lines {
+            self.write(self.newline)?;
+            self.shifted(line, original.unwrap_or(0), indent)?;
+        }
+
+        if let (Some(value), false) = (kept, separator) {
+            self.blanks = final_blanks(self.data.str(value));
+        }
 
         if separator {
             self.write(self.newline)?;
@@ -1090,14 +1134,7 @@ where
         }
 
         if header.contains(&b'+') {
-            let value: &[u8] = self.data.str(string.id);
-            let breaks = value.iter().rev().take_while(|&&b| b == NEWLINE).count();
-
-            self.blanks = if value.len() > breaks {
-                breaks.saturating_sub(1)
-            } else {
-                breaks
-            };
+            self.blanks = final_blanks(self.data.str(string.id));
         }
 
         Ok(())
@@ -1135,11 +1172,9 @@ where
                         self.write(b":")?;
                         self.node(it.value, parent, Position::FlowValue)?;
 
-                        // libyaml needs a space between a `:` and what
-                        // follows an empty value.
-                        if is_empty_null(data, data.raw(it.value))
-                            && properties(data.prefix(it.value)).is_empty()
-                        {
+                        // libyaml needs a space between a `:` or a tag and
+                        // what follows an empty value.
+                        if is_empty_null(data, data.raw(it.value)) {
                             self.write(&[SPACE])?;
                         }
                     } else {
@@ -1169,6 +1204,11 @@ where
 
                     let it = data.sequence_item(item);
                     self.node(it.value, parent, Position::Flow)?;
+
+                    if is_empty_null(data, data.raw(it.value)) {
+                        self.write(&[SPACE])?;
+                    }
+
                     self.absorb(data.str(it.separator_prefix));
                 }
 
@@ -1214,6 +1254,17 @@ fn trim_lines(text: &[u8]) -> Vec<&[u8]> {
     lines
 }
 
+/// The number of empty lines at the end of a keeping block scalar.
+fn final_blanks(value: &[u8]) -> usize {
+    let breaks = value.iter().rev().take_while(|&&b| b == NEWLINE).count();
+
+    if value.len() > breaks {
+        breaks.saturating_sub(1)
+    } else {
+        breaks
+    }
+}
+
 fn ends_in_comment(lines: &[&[u8]]) -> bool {
     lines
         .last()
@@ -1222,26 +1273,19 @@ fn ends_in_comment(lines: &[&[u8]]) -> bool {
 
 /// The header of a block scalar, such as `|-`, and the text after it.
 fn block_scalar<'a>(data: &'a Data, string: &raw::String) -> Option<(&'a [u8], &'a [u8])> {
+    let block = BlockScalar::of(data, string)?;
+    let text: &[u8] = data.str(string.original);
+
     match string.kind {
-        RawStringKind::Multiline { prefix } => Some((data.str(prefix), data.str(string.original))),
-        RawStringKind::Original => {
-            let text: &[u8] = data.str(string.original);
-
-            if !matches!(text.first(), Some(b'|' | b'>')) {
-                return None;
-            }
-
-            let n = text
-                .iter()
-                .skip(1)
-                .take_while(|b| matches!(b, b'0'..=b'9' | b'+' | b'-'))
-                .count()
-                .saturating_add(1);
-
-            Some((text.get(..n)?, text.get(n..)?))
-        }
-        _ => None,
+        RawStringKind::Multiline { prefix } => Some((data.str(prefix), text)),
+        _ => text.split_at_checked(block.header),
     }
+}
+
+/// Test if a line which starts with `text` starts or ends a document.
+fn is_marker(text: &[u8]) -> bool {
+    matches!(text, [b'-', b'-', b'-', rest @ ..] | [b'.', b'.', b'.', rest @ ..]
+        if rest.first().is_none_or(u8::is_ascii_whitespace))
 }
 
 /// Test if a scalar written as `text` reads the same inside a flow

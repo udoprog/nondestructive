@@ -316,6 +316,73 @@ fn explicit_keys() {
     assert_eq!(pretty(input, &Format::new()), "a:\n  ? b\n  : c\n  ? d\n");
 }
 
+/// Every format keeps what a document holds.
+#[track_caller]
+fn keeps_values(input: &str) {
+    let expected = serde_yaml::from_str::<serde_yaml::Value>(input).expect("input should parse");
+
+    for layout in [Layout::Block, Layout::Flow, Layout::Preserve] {
+        for quotes in [Quotes::Preserve, Quotes::Plain, Quotes::Single] {
+            let output = pretty(input, &Format::new().layout(layout).quotes(quotes));
+
+            let found = serde_yaml::from_str::<serde_yaml::Value>(&output)
+                .unwrap_or_else(|error| panic!("{layout:?}: {error}: {output:?}"));
+            assert_eq!(found, expected, "{layout:?}, {quotes:?}: {output:?}");
+        }
+    }
+}
+
+#[test]
+fn explicit_keys_keep_empty_lines() {
+    for input in [
+        "? |2\n\n    x\n: 1\n",
+        "? \"a\n\n  b\"\n: 1\n",
+        "? 'a\n\n\n  b'\n: 1\n",
+        "? >\n  a\n\n  b\n\n: 1\n",
+        "? |+\n  a\n\n: 1\n",
+        "? |+\n  a\n\n\nb: 1\n",
+        "a:\n    ? |\n      x\n\n        y\n    : 1\n    b: 2\n",
+        "? - |\n    x\n\n    y\n  - z\n: 1\n",
+    ] {
+        keeps_values(input);
+    }
+
+    assert_eq!(
+        pretty("? |\n  x\n\n\n: 1\n", &Format::new()),
+        "? |\n  x\n: 1\n"
+    );
+}
+
+#[test]
+fn scalars_like_document_markers() {
+    for input in [
+        " ---\n",
+        " ...\nb\n",
+        " --- a\n",
+        " --- a: 1\n b: 2\n",
+        " ... : 1\n",
+        "a: ---\nb: ...\n",
+    ] {
+        keeps_values(input);
+    }
+
+    assert_eq!(pretty(" ---\n", &Format::new()), " ---\n");
+    assert_eq!(pretty("  ---x\n", &Format::new()), "---x\n");
+}
+
+#[test]
+fn flow_for_libyaml() {
+    for input in [
+        "a:\n  :a:\n",
+        "a:\n  - :a\n",
+        "a:\n  b: :a\n",
+        "a:\n  - !t\n  - &b\n  - 1\n",
+        "a:\n  b: !t\n",
+    ] {
+        keeps_values(input);
+    }
+}
+
 #[test]
 fn document_prefix_and_suffix() {
     let input = "%YAML 1.2   \n--- # Start.\n{a: 1}\n...   \n# End.\n\n\n";
