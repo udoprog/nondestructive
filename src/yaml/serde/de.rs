@@ -8,7 +8,7 @@ use serde::de::{
 use serde::Deserializer;
 
 use crate::yaml::raw;
-use crate::yaml::serde::node::{AliasError, Node, State};
+use crate::yaml::serde::node::{AliasError, Key, Node, State};
 use crate::yaml::serde::number::Number;
 use crate::yaml::serde::Error;
 use crate::yaml::{mapping, sequence, Document, Mapping, Sequence, Value};
@@ -157,7 +157,7 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
         let value = this.value;
 
         match value.data.raw(value.id) {
-            raw::Raw::Null(..) => visitor.visit_none(),
+            raw::Raw::Null(..) => visitor.visit_unit(),
             raw::Raw::Boolean(bool) => visitor.visit_bool(bool.value),
             raw::Raw::Number(raw) => match Number::parse(&value, raw.hint) {
                 Some(Number::F32(value)) => visitor.visit_f32(value),
@@ -215,11 +215,37 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
         deserialize_u128, as_u128, visit_u128;
         deserialize_f32, as_f32, visit_f32;
         deserialize_f64, as_f64, visit_f64;
-        deserialize_char, as_str, visit_borrowed_str;
-        deserialize_str, as_str, visit_borrowed_str;
-        deserialize_string, as_str, visit_borrowed_str;
         deserialize_bytes, as_bstr, visit_borrowed_bytes;
         deserialize_byte_buf, as_bstr, visit_borrowed_bytes;
+    }
+
+    #[inline]
+    fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.deserialize_str(visitor)
+    }
+
+    #[inline]
+    fn deserialize_str<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        let this = self.resolve()?;
+
+        match this.text().and_then(|text| text.to_str().ok()) {
+            Some(value) => visitor.visit_borrowed_str(value),
+            None => this.deserialize_any(visitor),
+        }
+    }
+
+    #[inline]
+    fn deserialize_string<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        self.deserialize_str(visitor)
     }
 
     #[inline]
@@ -283,6 +309,10 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
 
         match this.value.as_sequence() {
             Some(sequence) => this.visit_sequence(sequence, visitor),
+            None if this.is_empty() => {
+                let iter = sequence::Iter::new(this.value.data, &[]);
+                visitor.visit_seq(SequenceIter::new(this, iter))
+            }
             None => this.deserialize_any(visitor),
         }
     }
@@ -317,6 +347,10 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
 
         match this.value.as_mapping() {
             Some(mapping) => this.visit_mapping(mapping, visitor),
+            None if this.is_empty() => {
+                let iter = mapping::Iter::new(this.value.data, &[]);
+                visitor.visit_map(MappingIter::new(this, iter))
+            }
             None => this.deserialize_any(visitor),
         }
     }
@@ -331,7 +365,7 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
     where
         V: Visitor<'de>,
     {
-        self.deserialize_any(visitor)
+        self.deserialize_map(visitor)
     }
 
     #[inline]
@@ -345,29 +379,27 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
         V: Visitor<'de>,
     {
         let this = self.resolve()?;
-        let value = this.value;
 
-        match value.data.raw(value.id) {
-            raw::Raw::String(raw) => visitor.visit_enum(UnitVariant {
-                string: value.data.str(raw.id),
+        if let Some(string) = this.text() {
+            return visitor.visit_enum(UnitVariant { string });
+        }
+
+        let Some(mapping) = this.value.as_mapping() else {
+            return this.deserialize_any(visitor);
+        };
+
+        let node = this.enter()?;
+        let mut iter = mapping.iter();
+
+        match (iter.next(), iter.next()) {
+            (Some((variant, value)), None) => visitor.visit_enum(VariantValue {
+                variant: KeyDeserializer::new(node.key(variant, value)?),
+                value: node.child(value)?,
             }),
-            raw::Raw::Mapping(..) => {
-                let node = this.enter()?;
-                let mapping = Mapping::new(value.data, value.id);
-                let mut iter = mapping.iter();
-
-                match (iter.next(), iter.next()) {
-                    (Some((variant, value)), None) => visitor.visit_enum(VariantValue {
-                        variant: KeyDeserializer::new(node.key(variant, value)?),
-                        value: node.child(value)?,
-                    }),
-                    _ => Err(Error::invalid_length(
-                        mapping.len(),
-                        &"a mapping with a single entry",
-                    )),
-                }
-            }
-            _ => this.deserialize_any(visitor),
+            _ => Err(Error::invalid_length(
+                mapping.len(),
+                &"a mapping with a single entry",
+            )),
         }
     }
 
@@ -376,7 +408,7 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
     where
         V: Visitor<'de>,
     {
-        self.deserialize_any(visitor)
+        self.deserialize_str(visitor)
     }
 
     #[inline]
@@ -392,12 +424,16 @@ impl<'de> Deserializer<'de> for Node<'de, '_> {
 /// into numbers or booleans when the visitor asks for one.
 struct KeyDeserializer<'de> {
     string: &'de BStr,
+    null: bool,
 }
 
 impl<'de> KeyDeserializer<'de> {
     #[inline]
-    fn new(string: &'de BStr) -> Self {
-        Self { string }
+    fn new(key: Key<'de>) -> Self {
+        Self {
+            string: key.text,
+            null: key.null,
+        }
     }
 
     #[inline]
@@ -487,6 +523,18 @@ impl<'de> Deserializer<'de> for KeyDeserializer<'de> {
     }
 
     #[inline]
+    fn deserialize_option<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        if self.null {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(self)
+        }
+    }
+
+    #[inline]
     fn deserialize_newtype_struct<V>(
         self,
         _: &'static str,
@@ -514,7 +562,7 @@ impl<'de> Deserializer<'de> for KeyDeserializer<'de> {
     }
 
     serde::forward_to_deserialize_any! {
-        char str string option unit unit_struct seq tuple tuple_struct map
+        char str string unit unit_struct seq tuple tuple_struct map
         struct identifier ignored_any
     }
 }
@@ -533,7 +581,10 @@ impl<'de> EnumAccess<'de> for UnitVariant<'de> {
     where
         V: de::DeserializeSeed<'de>,
     {
-        let variant = seed.deserialize(KeyDeserializer::new(self.string))?;
+        let variant = seed.deserialize(KeyDeserializer {
+            string: self.string,
+            null: false,
+        })?;
         Ok((variant, self))
     }
 }

@@ -844,3 +844,233 @@ fn leftover_entries() {
         "invalid length 1, expected map containing 0 entries"
     );
 }
+
+#[test]
+fn plain_scalars_as_strings() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(transparent)]
+    struct Newtype(String);
+
+    for text in [
+        "1.0", "12", "0x1F", "0o17", "+1", "1e3", ".inf", "true", "False", "~", "null", "NULL",
+        "007", "x",
+    ] {
+        let source = format!("v: {text}\n");
+        assert_reads(
+            &source,
+            &BTreeMap::from([("v".to_string(), text.to_string())]),
+        );
+        assert_reads(
+            &source,
+            &BTreeMap::from([("v".to_string(), Newtype(text.into()))]),
+        );
+    }
+
+    assert_reads("v:\n", &BTreeMap::from([("v".to_string(), String::new())]));
+    assert_reads("[&a 1.0, *a]", &["1.0".to_string(), "1.0".into()]);
+
+    assert_eq!(
+        read_error::<String>("[1]"),
+        "invalid type: sequence, expected a string"
+    );
+    assert_eq!(
+        read_error::<String>("{a: 1}"),
+        "invalid type: map, expected a string"
+    );
+}
+
+#[test]
+fn plain_scalars_as_chars() {
+    assert_reads("7", &'7');
+    assert_reads("~", &'~');
+    assert_reads("x", &'x');
+    read_error::<char>("12");
+    read_error::<char>("true");
+}
+
+#[test]
+fn plain_scalars_as_variants() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Version {
+        #[serde(rename = "1.0")]
+        One,
+        #[serde(rename = "2")]
+        Two,
+        #[serde(rename = "true")]
+        True,
+        #[serde(rename = "~")]
+        Null,
+    }
+
+    assert_reads("1.0", &Version::One);
+    assert_reads("2", &Version::Two);
+    assert_reads("true", &Version::True);
+    assert_reads("~", &Version::Null);
+    assert_reads("[&a 1.0, *a]", &[Version::One, Version::One]);
+
+    for source in ["1", "false", "null", "v:\n"] {
+        read_error::<Version>(source);
+    }
+}
+
+#[test]
+fn empty_values_as_collections() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Defaults {
+        #[serde(default)]
+        x: u32,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[allow(unused)]
+    struct Required {
+        x: u32,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Collections {
+        a: Vec<u32>,
+        b: BTreeMap<String, u32>,
+        c: Defaults,
+        d: Option<Vec<u32>>,
+        e: [u32; 0],
+    }
+
+    let expected = Collections {
+        a: vec![],
+        b: BTreeMap::new(),
+        c: Defaults { x: 0 },
+        d: None,
+        e: [],
+    };
+
+    assert_reads("a:\nb:\nc:\nd:\ne:\n", &expected);
+    assert_reads("{a: , b: , c: , d: , e: }", &expected);
+    assert_reads("a: &x\nb: *x\nc: *x\nd: *x\ne: *x\n", &expected);
+
+    // Only an empty value is.
+    for source in ["a: ~", "a: null", "a: ''", "a: 1"] {
+        read_error::<BTreeMap<String, Vec<u32>>>(source);
+        read_error::<BTreeMap<String, BTreeMap<String, u32>>>(source);
+        read_error::<BTreeMap<String, Defaults>>(source);
+    }
+
+    assert_eq!(
+        read_error::<BTreeMap<String, (u32, u32)>>("a:"),
+        "invalid length 0, expected a tuple of size 2"
+    );
+    assert!(read_error::<BTreeMap<String, Required>>("a:").starts_with("missing field `x`"));
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum Untagged {
+    Unsigned(u64),
+    Signed(i64),
+    Null(()),
+    String(String),
+}
+
+#[test]
+fn null_in_untagged_enum() {
+    for source in ["~", "null"] {
+        assert_reads(source, &Untagged::Null(()));
+    }
+
+    assert_reads("[~, ]", &vec![Untagged::Null(())]);
+    assert_reads(
+        "a:\n",
+        &BTreeMap::from([("a".to_string(), Untagged::Null(()))]),
+    );
+    assert_reads("~", &Value::Null);
+    assert_reads("~", &None::<Untagged>);
+}
+
+#[test]
+fn optional_keys() {
+    type Map<K> = BTreeMap<Option<K>, u32>;
+
+    let key = |key: &str| Some(key.to_string());
+
+    assert_reads("a: 1", &Map::from([(key("a"), 1)]));
+    assert_reads("5: 1", &Map::from([(Some(5), 1)]));
+    assert_reads("{a: 1, ~: 2}", &Map::from([(key("a"), 1), (None, 2)]));
+
+    for source in [
+        "~: 1",
+        "null: 1",
+        "~ : 1",
+        "&a ~: 1",
+        "? ~\n: 1\n",
+        "{? ~ : 1}",
+        "{~ : 1}",
+    ] {
+        assert_reads(source, &Map::<String>::from([(None, 1)]));
+    }
+
+    for (source, text) in [
+        ("'~': 1", "~"),
+        ("\"~\": 1", "~"),
+        ("\"~\" : 1", "~"),
+        ("'': 1", ""),
+        ("&a 'null': 1", "null"),
+        ("? '~'\n: 1\n", "~"),
+        ("{'~' : 1}", "~"),
+        ("{\"\": 1}", ""),
+        ("{? 'null' : 1}", "null"),
+    ] {
+        assert_reads(source, &Map::from([(key(text), 1)]));
+    }
+
+    // Not accepted by `serde_yaml`.
+    for source in [": 1", "{: 1}"] {
+        let doc = yaml::from_slice(source).unwrap();
+        let map = Map::<String>::deserialize(doc.into_deserializer()).unwrap();
+        assert_eq!(map, Map::from([(None, 1)]), "{source:?}");
+    }
+
+    assert_reads("[&a ~, {*a : 1}]", &((), Map::<String>::from([(None, 1)])));
+    assert_reads(
+        "[&a '~', {*a : 1}]",
+        &("~".to_string(), Map::from([(key("~"), 1)])),
+    );
+}
+
+#[test]
+fn optional_keys_after_edit() -> Result<()> {
+    let mut doc = yaml::from_slice("a: 1\n")?;
+    let mut root = doc.as_mut().into_mapping_mut().context("missing mapping")?;
+    root.insert_u32("~", 2);
+    root.insert_u32("", 3);
+
+    let map = BTreeMap::<Option<&str>, u32>::deserialize(doc.into_deserializer())?;
+    let expected = BTreeMap::from([(Some("a"), 1), (Some("~"), 2), (Some(""), 3)]);
+    assert_eq!(map, expected);
+    Ok(())
+}
+
+#[test]
+fn small_128_bit_numbers() -> Result<()> {
+    let mut doc = yaml::from_slice("0\n")?;
+
+    doc.as_mut().set_u128(5);
+    let value = Untagged::deserialize(doc.into_deserializer())?;
+    assert_eq!(value, Untagged::Unsigned(5));
+
+    doc.as_mut().set_i128(5);
+    let value = Untagged::deserialize(doc.into_deserializer())?;
+    assert_eq!(value, Untagged::Unsigned(5));
+
+    doc.as_mut().set_i128(-5);
+    let value = Untagged::deserialize(doc.into_deserializer())?;
+    assert_eq!(value, Untagged::Signed(-5));
+
+    doc.as_mut().set_i128(u64::MAX.into());
+    let value = Untagged::deserialize(doc.into_deserializer())?;
+    assert_eq!(value, Untagged::Unsigned(u64::MAX));
+    assert_eq!(serde_yaml::to_value(doc.as_ref())?, Value::from(u64::MAX));
+
+    doc.as_mut().set_i128(i128::MIN);
+    assert_eq!(i128::deserialize(doc.into_deserializer())?, i128::MIN);
+    Ok(())
+}

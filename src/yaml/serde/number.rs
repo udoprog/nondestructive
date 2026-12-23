@@ -29,12 +29,16 @@ impl Number {
             RawNumberHint::Unsigned16 => value.as_u16().map(Self::U16),
             RawNumberHint::Unsigned32 => value.as_u32().map(Self::U32),
             RawNumberHint::Unsigned64 => value.as_u64().map(Self::U64),
-            RawNumberHint::Unsigned128 => value.as_u128().map(Self::U128),
+            RawNumberHint::Unsigned128 => {
+                Self::parse_64(value).or_else(|| value.as_u128().map(Self::U128))
+            }
             RawNumberHint::Signed8 => value.as_i8().map(Self::I8),
             RawNumberHint::Signed16 => value.as_i16().map(Self::I16),
             RawNumberHint::Signed32 => value.as_i32().map(Self::I32),
             RawNumberHint::Signed64 => value.as_i64().map(Self::I64),
-            RawNumberHint::Signed128 => value.as_i128().map(Self::I128),
+            RawNumberHint::Signed128 => {
+                Self::parse_64(value).or_else(|| value.as_i128().map(Self::I128))
+            }
         };
 
         if hinted.is_some() {
@@ -54,5 +58,12 @@ impl Number {
         };
 
         wider.or_else(|| value.as_f64().map(Self::F64))
+    }
+
+    /// Parse `value` as a 64-bit integer, which unlike a 128-bit one is
+    /// supported everywhere in serde, such as in untagged enums.
+    fn parse_64(value: &Value<'_>) -> Option<Self> {
+        let unsigned = value.as_u64().map(Self::U64);
+        unsigned.or_else(|| value.as_i64().map(Self::I64))
     }
 }

@@ -86,6 +86,31 @@
 //! # Ok::<_, Box<dyn std::error::Error>>(())
 //! ```
 //!
+//! ## Scalars
+//!
+//! How a scalar is read is up to the type it is read into. A number, boolean or
+//! null can be read as a string, which is then its text as written, and a
+//! missing value can be read as an empty string, sequence or mapping:
+//!
+//! ```
+//! use nondestructive::yaml;
+//! use serde::Deserialize;
+//! use serde::de::IntoDeserializer;
+//!
+//! #[derive(Deserialize)]
+//! struct Package {
+//!     version: String,
+//!     keywords: Vec<String>,
+//! }
+//!
+//! let doc = yaml::from_slice("version: 1.0\nkeywords:\n")?;
+//!
+//! let package = Package::deserialize(doc.into_deserializer())?;
+//! assert_eq!(package.version, "1.0");
+//! assert!(package.keywords.is_empty());
+//! # Ok::<_, Box<dyn std::error::Error>>(())
+//! ```
+//!
 //! ## Aliases
 //!
 //! An alias such as `*a` is deserialized and serialized as the value it refers

@@ -92,9 +92,9 @@ impl Serialize for Node<'_, '_> {
 
                     // `key` is shadowed so that valid UTF-8 keys serialize as
                     // `str` and the rest as bytes.
-                    match key.to_str() {
+                    match key.text.to_str() {
                         Ok(key) => map.serialize_entry(key, &value)?,
-                        Err(..) => map.serialize_entry(key, &value)?,
+                        Err(..) => map.serialize_entry(key.text, &value)?,
                     }
                 }
 

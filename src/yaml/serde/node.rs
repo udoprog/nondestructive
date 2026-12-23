@@ -5,7 +5,7 @@ use alloc::vec;
 
 use std::collections::HashMap;
 
-use bstr::BStr;
+use bstr::{BStr, ByteSlice};
 
 use crate::yaml::data::{Data, Id};
 use crate::yaml::raw::{self, Raw};
@@ -264,31 +264,94 @@ impl<'a> Node<'a, '_> {
         Ok(Self { value, ..self })
     }
 
-    /// The text of the key of `value` in this collection, which for an alias to
-    /// a scalar is the text of the scalar.
-    pub(super) fn key(self, key: &'a BStr, value: Value<'a>) -> Result<&'a BStr, AliasError<'a>> {
-        let mut text = key;
+    /// The key of `value` in this collection, which for an alias to a scalar is
+    /// the scalar.
+    pub(super) fn key(self, text: &'a BStr, value: Value<'a>) -> Result<Key<'a>, AliasError<'a>> {
+        let mut key = Key {
+            text,
+            null: is_null_key(text, value),
+        };
         let mut aliased = self.aliased;
 
-        if key.starts_with(b"*") {
+        if text.starts_with(b"*") {
             if let Some(&id) = self.state.aliases().keys.get(&value.id) {
-                if let Some(scalar) = scalar_text(value.data, id) {
-                    text = scalar;
+                if let Some(text) = scalar_text(value.data, id) {
+                    key = Key {
+                        text,
+                        null: matches!(value.data.raw(id), Raw::Null(..)),
+                    };
                     aliased = true;
                 }
             }
         }
 
         if aliased {
-            self.state.expand(text.len().saturating_add(VALUE_SIZE))?;
+            self.state
+                .expand(key.text.len().saturating_add(VALUE_SIZE))?;
         }
 
-        Ok(text)
+        Ok(key)
+    }
+
+    /// Test if there is no value at all, unlike one written as `~` or `null`.
+    pub(super) fn is_empty(self) -> bool {
+        // One with an anchor or tag is a keyword without text.
+        self.value.is_null() && self.text().is_some_and(|text| text.is_empty())
+    }
+
+    /// The text of the value if it is a scalar, as written unless it is a
+    /// string.
+    pub(super) fn text(self) -> Option<&'a BStr> {
+        scalar_text(self.value.data, self.value.id)
+    }
+}
+
+/// The key of an entry in a mapping.
+#[derive(Clone, Copy)]
+pub(super) struct Key<'a> {
+    pub(super) text: &'a BStr,
+    /// If the key is a null and not a string with the same text.
+    pub(super) null: bool,
+}
+
+/// Test if the key of `value`, which has the given `text`, is a null.
+///
+/// Keys are stored as text whatever they are, so this looks at how it was
+/// written.
+fn is_null_key(text: &BStr, value: Value<'_>) -> bool {
+    if !text.is_empty() && !raw::NULL.contains(&text.as_bytes()) {
+        return false;
+    }
+
+    let data = value.data;
+
+    let Some(Raw::MappingItem(item)) = data.layout(value.id).parent.map(|id| data.raw(id)) else {
+        return false;
+    };
+
+    match item.key_node.map(|id| data.raw(id)) {
+        Some(Raw::Null(..)) => return true,
+        // The node of an implicit key is a bare string even when it is quoted.
+        None
+        | Some(Raw::String(raw::String {
+            kind: raw::RawStringKind::Bare,
+            ..
+        })) => {}
+        Some(..) => return false,
+    }
+
+    match item.key.kind {
+        raw::RawStringKind::Bare => true,
+        raw::RawStringKind::Original => {
+            let original = data.str(item.key.original).trim_ascii_end();
+            !matches!(original.last(), Some(b'"' | b'\''))
+        }
+        _ => false,
     }
 }
 
 /// The text of a scalar, as written unless it is a string.
-pub(super) fn scalar_text(data: &Data, id: Id) -> Option<&BStr> {
+fn scalar_text(data: &Data, id: Id) -> Option<&BStr> {
     match data.raw(id) {
         Raw::Null(raw::Null::Keyword(string)) => Some(data.str(*string)),
         Raw::Null(raw::Null::Tilde) => Some(BStr::new("~")),
