@@ -2,6 +2,7 @@
 
 mod actions;
 mod block;
+mod bom;
 mod depth;
 mod escape;
 mod explicit_key;

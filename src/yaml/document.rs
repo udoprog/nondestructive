@@ -9,7 +9,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id, StringId};
-use crate::yaml::raw::{Null, Raw, NEWLINE};
+use crate::yaml::raw::{Null, Raw, BOM, NEWLINE};
 use crate::yaml::sink::{FmtSink, IoSink, Sink};
 use crate::yaml::{Format, Pretty, Value, ValueMut};
 
@@ -368,6 +368,10 @@ impl Document {
     where
         S: Sink,
     {
+        if self.data.bom {
+            sink.write(BOM)?;
+        }
+
         sink.write(self.data.prefix(self.root))?;
         self.data.raw(self.root).write(&self.data, sink, None)?;
         sink.write(self.data.suffix())

@@ -17,6 +17,8 @@
 //!   the bytes exactly, but [`Display`][std::fmt::Display] replaces invalid
 //!   UTF-8 with `U+FFFD`, so `to_string()` is lossy for such documents (and
 //!   fails the `nondestructive_write_to_eq` assertion).
+//! * A byte order mark at the start of the input is not part of any value and
+//!   is written back. Anywhere else it is read as text.
 //! * Anchors (`&a`) and tags (`!!str`, `!foo`) are read as node properties
 //!   but not interpreted: tags are not resolved and `%TAG` handles are not
 //!   expanded. Aliases (`*a`) are kept as aliases, see

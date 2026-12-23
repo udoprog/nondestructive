@@ -15,6 +15,15 @@ fn snapshot_json() -> Result<()> {
 }
 
 #[test]
+fn snapshot_byte_order_mark() -> Result<()> {
+    let input = format!("\u{feff}{INPUT}");
+    let json = serde_json::to_string(&yaml::from_slice(&input)?)?;
+    let decoded: yaml::Document = serde_json::from_str(&json)?;
+    assert_eq!(decoded.to_string(), input);
+    Ok(())
+}
+
+#[test]
 fn snapshot_yaml() -> Result<()> {
     let doc = yaml::from_slice(INPUT)?;
     let yaml = serde_yaml::to_string(&doc)?;

@@ -171,6 +171,8 @@ pub(crate) struct Parser<'a> {
     scratch: Vec<u8>,
     data: Data,
     input: &'a [u8],
+    /// Where the text starts, after any byte order mark.
+    begin: usize,
     n: usize,
     /// The named tag handles (`!name!`) declared by `%TAG` directives of the
     /// current document.
@@ -182,11 +184,18 @@ pub(crate) struct Parser<'a> {
 impl<'a> Parser<'a> {
     /// Construct a new default parser.
     pub(crate) fn new(input: &'a [u8]) -> Self {
+        let begin = if input.starts_with(raw::BOM) {
+            raw::BOM.len()
+        } else {
+            0
+        };
+
         Self {
             scratch: Vec::new(),
             data: Data::default(),
             input,
-            n: 0,
+            begin,
+            n: begin,
             handles: Vec::new(),
             depth: 0,
         }
@@ -222,7 +231,7 @@ impl<'a> Parser<'a> {
 
     /// Parse a single document, which must span the whole input.
     pub(crate) fn parse(mut self) -> Result<Document> {
-        let (document, _) = self.document(0)?;
+        let (document, _) = self.document(self.begin)?;
 
         if !self.is_eof() {
             return Err(Error::new(self.n..self.input.len(), ErrorKind::ExpectedEof));
@@ -236,7 +245,7 @@ impl<'a> Parser<'a> {
         let mut documents = Vec::new();
         // Where the next document starts, including any text before it which
         // forms no document of its own.
-        let mut start = 0;
+        let mut start = self.begin;
 
         while !self.is_eof() {
             let before = self.n;
@@ -259,12 +268,17 @@ impl<'a> Parser<'a> {
             }
         }
 
+        if documents.is_empty() {
+            start = 0;
+        }
+
         let suffix = self.input.get(start..).unwrap_or_default().to_vec();
         Ok(Stream::from_parsed(documents, suffix))
     }
 
     /// Parse the next document, whose prefix starts at `start`.
     fn document(&mut self, start: usize) -> Result<(Document, DocumentEnd)> {
+        self.data.bom = start > 0 && start == self.begin;
         let (prefix, explicit) = self.start_of_document(start)?;
 
         let (root, ws) = self.value(&State::new(prefix).with_tabular())?;
@@ -371,7 +385,7 @@ impl<'a> Parser<'a> {
     }
 
     fn at_line_start(&self) -> bool {
-        self.n == 0 || self.input.get(self.n.wrapping_sub(1)) == Some(&raw::NEWLINE)
+        self.n == self.begin || self.input.get(self.n.wrapping_sub(1)) == Some(&raw::NEWLINE)
     }
 
     /// Test if the cursor is at any document marker at the start of a line.
@@ -382,7 +396,7 @@ impl<'a> Parser<'a> {
     /// The position where the line holding `at` starts.
     fn line_start_of(&self, at: usize) -> usize {
         let before = self.input.get(..at).unwrap_or_default();
-        memchr::memrchr(raw::NEWLINE, before).map_or(0, |n| n.wrapping_add(1))
+        memchr::memrchr(raw::NEWLINE, before).map_or(self.begin, |n| n.wrapping_add(1))
     }
 
     /// Check that a block collection starting at `start` begins its line,
@@ -1741,7 +1755,7 @@ impl<'a> Parser<'a> {
 
     /// Count indentation up until the current cursor.
     fn indent_from(&self, to: usize) -> usize {
-        let string = self.input.get(..to).unwrap_or_default();
+        let string = self.input.get(self.begin..to).unwrap_or_default();
         raw::count_indent(string)
     }
 

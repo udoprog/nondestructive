@@ -255,6 +255,11 @@ pub(crate) struct Data {
     slab: slab::Slab<Entry>,
     /// Whitespace and comments after the root value, empty if unset.
     suffix: Option<StringId>,
+    /// The document starts with a byte order mark. It is kept apart from the
+    /// prefix of the root value, since it is neither text nor indentation.
+    #[cfg_attr(feature = "serde-edits", serde(default))]
+    #[cfg_attr(feature = "musli02", musli(default))]
+    pub(crate) bom: bool,
 }
 
 impl Data {

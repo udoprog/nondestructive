@@ -9,7 +9,7 @@ use std::io;
 use bstr::BStr;
 
 use crate::yaml::data::{Data, Id};
-use crate::yaml::raw::{self, Null, Raw, RawStringKind, NEWLINE, SPACE};
+use crate::yaml::raw::{self, Null, Raw, RawStringKind, BOM, NEWLINE, SPACE};
 use crate::yaml::sink::{FmtSink, IoSink, Sink};
 use crate::yaml::{Document, Stream};
 
@@ -443,6 +443,10 @@ where
     }
 
     fn document(mut self, root: Id, suffix: &'a [u8]) -> Result<(), S::Error> {
+        if self.data.bom {
+            self.out.write(BOM)?;
+        }
+
         let prefix: &[u8] = self.data.prefix(root);
         let text = trim_lines(prefix);
 

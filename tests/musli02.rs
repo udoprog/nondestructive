@@ -23,6 +23,14 @@ fn unmodified() -> Result<()> {
 }
 
 #[test]
+fn byte_order_mark() -> Result<()> {
+    let input = format!("\u{feff}{INPUT}");
+    let decoded = round_trip(&yaml::from_slice(&input)?)?;
+    assert_eq!(decoded.to_string(), input);
+    Ok(())
+}
+
+#[test]
 fn edited_with_id() -> Result<()> {
     let mut doc = yaml::from_slice(INPUT)?;
 

@@ -14,6 +14,8 @@ use crate::yaml::{Block, Chomp, StringKind};
 pub(crate) const NEWLINE: u8 = b'\n';
 /// Space character used in YAML.
 pub(crate) const SPACE: u8 = b' ';
+/// The byte order mark `U+FEFF`.
+pub(crate) const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Get the indentation for the given string.
 pub(crate) fn indent(string: &[u8]) -> &[u8] {
