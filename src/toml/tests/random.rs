@@ -1,6 +1,8 @@
 //! Random edits checked against a plain model of the values, and against what
 //! the text of the document parses to.
 
+use core::fmt::Write;
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -310,7 +312,7 @@ impl State {
     }
 
     fn edit_table(&mut self, path: &[Step]) {
-        let op = self.rng.below(15);
+        let op = self.rng.below(17);
 
         let table = table_at(&mut self.doc, path);
         let len = table.len();
@@ -424,6 +426,7 @@ impl State {
                 node.insert(&key, Node::Array(alloc::vec![first, child]));
             }
             12 | 13 => self.move_entry(path, &key, index, &other),
+            14 | 15 => self.edit_emptied(path, &other),
             _ => self.edit_removed(path, &key, &other),
         }
     }
@@ -456,6 +459,72 @@ impl State {
                 assert_eq!(*error.kind(), ErrorKind::InlineHeaders, "{}", self.log);
                 assert_eq!(self.doc.to_string(), before);
             }
+        }
+    }
+
+    /// Edit the table at `path` through its identifier after it was emptied,
+    /// which may have taken it and its parents out of the document, and after
+    /// the first of them was renamed or replaced with a table like it.
+    fn edit_emptied(&mut self, path: &[Step], other: &str) {
+        let mut path = path.to_vec();
+        let mut table = table_at(&mut self.doc, &path);
+        let id = table.id();
+        table.clear();
+        *self.model.at(&path) = Node::table();
+        self.check();
+
+        let mut root = self.doc.as_mut().into_table_mut().unwrap();
+        let mut expected = true;
+        let n = self.next;
+
+        if let [Step::Key(first), rest @ ..] = &mut path[..] {
+            if !root.as_ref().contains_key(first) {
+                let op = self.rng.below(3);
+                _ = writeln!(self.log, "--- replace {first:?} op {op}");
+
+                if op > 0 {
+                    let mut parent = root.insert_implicit_table(&*first);
+                    let mut node = Node::table();
+
+                    if op == 1 {
+                        parent.insert_i64("y", n);
+                        node.insert("y", Node::Int(n));
+                    } else {
+                        parent.insert_table("y").insert_i64("y", n);
+                        let mut inner = Node::table();
+                        inner.insert("y", Node::Int(n));
+                        node.insert("y", inner);
+                    }
+
+                    self.model.insert(first, node);
+                    // The table itself may have been replaced too.
+                    expected = match rest.first() {
+                        Some(Step::Key(key)) => key != "y",
+                        _ => false,
+                    };
+                }
+            }
+
+            if expected && self.rng.below(2) == 0 && root.rename(&*first, "z") {
+                _ = writeln!(self.log, "--- rename {first:?}");
+
+                if let Some(node) = self.model.entries().remove(first) {
+                    self.model.insert("z", node);
+                }
+
+                *first = "z".into();
+            }
+        }
+
+        self.check();
+        self.note(&format!("insert {other:?} into emptied {path:?}"));
+
+        if let Some(mut table) = self.doc.value_mut(id).into_table_mut() {
+            table.insert_i64(other, n);
+        }
+
+        if expected {
+            self.model.at(&path).insert(other, Node::Int(n));
         }
     }
 

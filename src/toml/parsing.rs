@@ -232,22 +232,12 @@ impl<'a> Parser<'a> {
                     };
 
                     let mut table = root;
-                    let mut section = root;
-                    let mut rel = Vec::new();
                     let mut depth = 0usize;
 
                     for segment in parents {
-                        let (next, levels) =
-                            self.descend(table, segment, start, true, section, &rel)?;
+                        let (next, levels) = self.descend(table, segment, start, true)?;
                         table = next;
                         depth = depth.saturating_add(levels);
-
-                        if matches!(self.kind(table), Some(TableKind::Dotted { .. })) {
-                            rel.push(segment.clone());
-                        } else {
-                            section = table;
-                            rel.clear();
-                        }
                     }
 
                     if array {
@@ -296,13 +286,6 @@ impl<'a> Parser<'a> {
         Ok(Document::from_parsed(self.data, root))
     }
 
-    fn kind(&self, table: Id) -> Option<&TableKind> {
-        match self.data.get(table)? {
-            Raw::Table { kind, .. } => Some(kind),
-            _ => None,
-        }
-    }
-
     fn lookup(&self, table: Id, key: &str, start: usize) -> Result<Option<Id>, Error> {
         let Some(Raw::Table { entries, .. }) = self.data.get(table) else {
             return Err(self.error(start, ErrorKind::NotATable));
@@ -323,7 +306,7 @@ impl<'a> Parser<'a> {
     /// A header may descend into any table that is not inline, and into the
     /// last table of an array of tables. A dotted key may only descend into
     /// tables without a header of their own, which it then defines. A
-    /// created table is dotted, written as `rel.key` in `section`.
+    /// created table is dotted.
     ///
     /// Returns the table with the number of levels it is below `table`.
     fn descend(
@@ -332,8 +315,6 @@ impl<'a> Parser<'a> {
         key: &str,
         start: usize,
         header: bool,
-        section: Id,
-        rel: &[Box<str>],
     ) -> Result<(Id, usize), Error> {
         if let Some(id) = self.lookup(table, key, start)? {
             let kind = match self.data.get(id) {
@@ -366,14 +347,11 @@ impl<'a> Parser<'a> {
             return Err(self.error(start, kind));
         }
 
-        let mut path = rel.to_vec();
-        path.push(key.into());
-
         let id = self.data.insert(Raw::Table {
             entries: Vec::new(),
             kind: TableKind::Dotted {
-                section,
-                path,
+                parent: table,
+                key: key.into(),
                 implicit: header,
             },
         });
@@ -406,12 +384,7 @@ impl<'a> Parser<'a> {
             Some(Raw::Table { kind, .. })
                 if implicit && matches!(kind, TableKind::Dotted { .. }) =>
             {
-                let old = core::mem::replace(kind, TableKind::Header);
-
-                if let TableKind::Dotted { section, path, .. } = old {
-                    self.rehome(section, &path, id);
-                }
-
+                *kind = TableKind::Header;
                 return Ok(id);
             }
             Some(Raw::Table { .. } | Raw::TableArray(..) | Raw::InlineTable { .. }) => {
@@ -421,45 +394,6 @@ impl<'a> Parser<'a> {
         };
 
         Err(self.error(start, kind))
-    }
-
-    /// Move the implicit tables written as `path.rest` in `section` to the
-    /// section of `table`, which now has a header, as `rest`.
-    fn rehome(&mut self, section: Id, path: &[Box<str>], table: Id) {
-        // They are all below `table`, with only tables like them between.
-        let mut stack = alloc::vec![table];
-
-        while let Some(current) = stack.pop() {
-            let children = match self.data.get(current) {
-                Some(Raw::Table { entries, .. }) => entries.iter().map(|e| e.1).collect::<Vec<_>>(),
-                _ => continue,
-            };
-
-            for id in children {
-                let Some(Raw::Table {
-                    kind:
-                        TableKind::Dotted {
-                            section: s,
-                            path: p,
-                            ..
-                        },
-                    ..
-                }) = self.data.get_mut(id)
-                else {
-                    continue;
-                };
-
-                if *s != section {
-                    continue;
-                }
-
-                if let Some(rest) = p.strip_prefix(path) {
-                    *p = rest.to_vec();
-                    *s = table;
-                    stack.push(id);
-                }
-            }
-        }
     }
 
     /// Append a new table to the array of tables `key` in `table`, creating
@@ -527,12 +461,10 @@ impl<'a> Parser<'a> {
 
         let value = self.parse_value(depth.saturating_add(parents.len()))?;
 
-        let section = table;
         let mut table = table;
 
-        for (n, segment) in parents.iter().enumerate() {
-            let rel = parents.get(..n).unwrap_or_default();
-            (table, _) = self.descend(table, segment, start, false, section, rel)?;
+        for segment in parents {
+            (table, _) = self.descend(table, segment, start, false)?;
         }
 
         if self.lookup(table, last, start)?.is_some() {

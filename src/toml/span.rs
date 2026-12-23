@@ -176,16 +176,13 @@ impl Data {
                 }
                 TableKind::Header => self.sections_span(|t| t == id),
                 TableKind::Inline { owner } => self.text_span(*owner),
-                TableKind::Dotted {
-                    section,
-                    path,
-                    implicit,
-                } => {
+                TableKind::Dotted { implicit, .. } => {
                     if *implicit {
                         let sub = self.subtree(id);
                         self.sections_span(|t| sub.contains(&t))
                     } else {
-                        self.dotted_span(*section, path)
+                        let (section, path) = self.section_of(id)?;
+                        self.dotted_span(section, &path)
                     }
                 }
             },

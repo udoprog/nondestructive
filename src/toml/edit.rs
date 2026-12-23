@@ -832,14 +832,81 @@ impl Data {
         }
     }
 
+    /// The table whose section the keys of `table` are written in.
+    fn section(&self, table: Id) -> Id {
+        let mut section = table;
+
+        while let Some(TableKind::Dotted { parent, .. }) = self.kind(section) {
+            section = *parent;
+        }
+
+        section
+    }
+
     /// The table whose section the keys of `table` are written in, and the
     /// path they are prefixed with there.
     pub(crate) fn section_of(&self, table: Id) -> Option<(Id, Vec<Box<str>>)> {
-        match self.kind(table)? {
-            TableKind::Root | TableKind::Header | TableKind::Inline { .. } => {
-                Some((table, Vec::new()))
+        self.kind(table)?;
+
+        let mut section = table;
+        let mut path = Vec::new();
+
+        while let Some(TableKind::Dotted { parent, key, .. }) = self.kind(section) {
+            path.push(key.clone());
+            section = *parent;
+        }
+
+        path.reverse();
+        Some((section, path))
+    }
+
+    /// Test if the keys of `table` are written as `path.key` in `section`.
+    fn is_at(&self, table: Id, section: Id, path: &[Box<str>]) -> bool {
+        let mut current = table;
+
+        for segment in path.iter().rev() {
+            match self.kind(current) {
+                Some(TableKind::Dotted { parent, key, .. }) if key == segment => current = *parent,
+                _ => return false,
             }
-            TableKind::Dotted { section, path, .. } => Some((*section, path.clone())),
+        }
+
+        current == section
+    }
+
+    /// Every dotted table at `path` in `section`. Next to the one in the
+    /// document these are tables removed from there for being empty.
+    fn tables_at(&self, section: Id, path: &[Box<str>]) -> BTreeSet<Id> {
+        self.iter()
+            .map(|(id, _)| id)
+            .filter(|id| self.is_at(*id, section, path))
+            .collect()
+    }
+
+    /// Move what is below emptied tables which were where the dotted table
+    /// `table` is now to `table`, so that it follows further edits to it.
+    fn adopt(&mut self, table: Id) {
+        let Some((section, path)) = self.section_of(table) else {
+            return;
+        };
+
+        let mut emptied = self.tables_at(section, &path);
+        emptied.remove(&table);
+
+        if emptied.is_empty() {
+            return;
+        }
+
+        for raw in self.values_mut() {
+            if let Raw::Table {
+                kind: TableKind::Dotted { parent, .. },
+                ..
+            } = raw
+            {
+                if emptied.contains(parent) {
+                    *parent = table;
+                }
+            }
         }
     }
 
@@ -860,9 +927,7 @@ impl Data {
     /// the document. It is not once the table or one it is in was removed or
     /// replaced, while a dotted table removed for being empty still has it.
     pub(crate) fn has_section(&self, table: Id) -> bool {
-        let Some((section, _)) = self.section_of(table) else {
-            return false;
-        };
+        let section = self.section(table);
 
         match self.kind(section) {
             Some(TableKind::Root) => true,
@@ -1020,12 +1085,7 @@ impl Data {
             return false;
         }
 
-        let Some(TableKind::Dotted {
-            section,
-            path,
-            implicit,
-        }) = self.kind(table)
-        else {
+        let Some(&TableKind::Dotted { implicit, .. }) = self.kind(table) else {
             return true;
         };
 
@@ -1033,7 +1093,10 @@ impl Data {
             return true;
         }
 
-        let (section, path, implicit) = (*section, path.clone(), *implicit);
+        let Some((section, path)) = self.section_of(table) else {
+            return false;
+        };
+
         let mut current = section;
         let mut parents = Vec::new();
 
@@ -1043,9 +1106,8 @@ impl Data {
             if let Some(id) = self.entry(current, segment) {
                 // Dotted keys can only go through tables which are written
                 // in the same section.
-                match self.kind(id) {
-                    Some(TableKind::Dotted { section: s, .. }) if !last && *s == section => {}
-                    _ => return false,
+                if last || !matches!(self.kind(id), Some(TableKind::Dotted { .. })) {
+                    return false;
                 }
 
                 parents.push(id);
@@ -1053,10 +1115,30 @@ impl Data {
                 continue;
             }
 
-            let id = if last {
-                table
+            // The parent it has may be another table at the same path.
+            let kind = TableKind::Dotted {
+                parent: current,
+                key: segment.clone(),
+                implicit,
+            };
+
+            let emptied = if last {
+                Some(table)
             } else {
-                self.insert_parent(section, path.get(..=n).unwrap_or_default(), implicit)
+                self.emptied_at(section, path.get(..=n).unwrap_or_default())
+            };
+
+            let id = if let Some(id) = emptied {
+                if let Some(Raw::Table { kind: k, .. }) = self.get_mut(id) {
+                    *k = kind;
+                }
+
+                id
+            } else {
+                self.insert(Raw::Table {
+                    entries: Vec::new(),
+                    kind,
+                })
             };
 
             let Some(entries) = self.entries_mut(current) else {
@@ -1083,38 +1165,15 @@ impl Data {
         true
     }
 
-    /// The dotted table at `path` in `section`, whose place is free: the one
-    /// last removed from there for being empty, so that its identifier stays
-    /// valid, or a new one.
-    fn insert_parent(&mut self, section: Id, path: &[Box<str>], implicit: bool) -> Id {
-        let emptied = self.find_last(|raw| match raw {
-            Raw::Table {
-                entries,
-                kind:
-                    TableKind::Dotted {
-                        section: s,
-                        path: p,
-                        ..
-                    },
-            } => entries.is_empty() && *s == section && p == path,
-            _ => false,
-        });
+    /// The dotted table last removed from `path` in `section` for being
+    /// empty. Attaching it again keeps its identifier valid.
+    fn emptied_at(&self, section: Id, path: &[Box<str>]) -> Option<Id> {
+        let (id, _) = self.iter().rev().find(|(id, raw)| {
+            matches!(raw, Raw::Table { entries, .. } if entries.is_empty())
+                && self.is_at(*id, section, path)
+        })?;
 
-        let raw = Raw::Table {
-            entries: Vec::new(),
-            kind: TableKind::Dotted {
-                section,
-                path: path.to_vec(),
-                implicit,
-            },
-        };
-
-        let Some(id) = emptied else {
-            return self.insert(raw);
-        };
-
-        self.replace(id, raw);
-        id
+        Some(id)
     }
 
     /// Insert a top-level item at `at`, so that it starts a line of its own.
@@ -1536,7 +1595,7 @@ impl Data {
     /// `index` goes: before the first header written for the keys from
     /// `index` on, else after the sections of `table` and its sub-tables.
     fn header_position(&self, table: Id, index: usize) -> Option<usize> {
-        let (section, _) = self.section_of(table)?;
+        let section = self.section(table);
 
         let mut later = match self.get(table)? {
             Raw::Table { entries, .. } => entries
@@ -1593,7 +1652,7 @@ impl Data {
     /// inline table, else a table with a `[header]`. Returns the logical
     /// table.
     pub(crate) fn insert_table(&mut self, table: Id, index: usize, key: &str) -> Option<Id> {
-        let (section, _) = self.section_of(table)?;
+        let section = self.section(table);
 
         if let TableKind::Inline { .. } = self.kind(section)? {
             let raw = self.new_inline_table();
@@ -1641,16 +1700,11 @@ impl Data {
     /// in its section. It goes before the first header of its sub-tables,
     /// else after the section it was implicit in.
     fn promote(&mut self, table: Id) {
-        let Some(&TableKind::Dotted {
-            section,
-            ref path,
-            implicit: true,
-        }) = self.kind(table)
-        else {
+        let Some(TableKind::Dotted { implicit: true, .. }) = self.kind(table) else {
             return;
         };
 
-        let rel = path.clone();
+        let section = self.section(table);
 
         if !matches!(
             self.kind(section),
@@ -1675,30 +1729,8 @@ impl Data {
                     .unwrap_or(self.items.len())
             });
 
-        // The implicit tables below it are now written in its section.
-        for raw in self.values_mut() {
-            let Raw::Table {
-                kind:
-                    TableKind::Dotted {
-                        section: s,
-                        path: p,
-                        ..
-                    },
-                ..
-            } = raw
-            else {
-                continue;
-            };
-
-            if *s != section || p.len() <= rel.len() {
-                continue;
-            }
-
-            if let Some(rest) = p.strip_prefix(rel.as_slice()) {
-                *p = rest.to_vec();
-                *s = table;
-            }
-        }
+        // The dotted tables below it are now written in its section.
+        self.adopt(table);
 
         if let Some(Raw::Table { kind, .. }) = self.get_mut(table) {
             *kind = TableKind::Header;
@@ -1734,16 +1766,13 @@ impl Data {
 
         self.remove_entry(table, key, None);
 
-        let (section, mut path) = self.section_of(table)?;
-        path.push(key.into());
-
         let (_, index) = self.entry_at(table, index)?;
 
         let id = self.insert(Raw::Table {
             entries: Vec::new(),
             kind: TableKind::Dotted {
-                section,
-                path,
+                parent: table,
+                key: key.into(),
                 implicit: true,
             },
         });
@@ -1756,7 +1785,7 @@ impl Data {
     /// text until a table is inserted into it, or an inline array into an
     /// inline table.
     pub(crate) fn insert_table_array(&mut self, table: Id, index: usize, key: &str) -> Option<Id> {
-        let (section, _) = self.section_of(table)?;
+        let section = self.section(table);
 
         if let TableKind::Inline { .. } = self.kind(section)? {
             return self.insert_value(table, index, key, new_array());
@@ -1849,18 +1878,16 @@ impl Data {
             _ => {}
         }
 
-        for id in sub {
-            if let Some(Raw::Table {
-                kind: TableKind::Dotted {
-                    section: s, path, ..
-                },
-                ..
-            }) = self.get_mut(id)
-            {
-                if *s == section && path.starts_with(&old) {
-                    rename_segment(path, depth, to);
-                }
-            }
+        if let Some(TableKind::Dotted { .. }) = self.kind(value) {
+            self.adopt(value);
+        }
+
+        if let Some(Raw::Table {
+            kind: TableKind::Dotted { key, .. },
+            ..
+        }) = self.get_mut(value)
+        {
+            *key = to.into();
         }
 
         true
@@ -1930,22 +1957,15 @@ impl Data {
         }
 
         if !self.has_text(value) {
-            // The dotted tables written below the key have no section left
-            // to be written in.
-            for raw in self.values_mut() {
-                if let Raw::Table {
-                    kind:
-                        TableKind::Dotted {
-                            section: s,
-                            path: p,
-                            ..
-                        },
+            // The dotted tables at the key, and with them those below, have
+            // no section left to be written in.
+            for id in self.tables_at(section, &path) {
+                if let Some(Raw::Table {
+                    kind: TableKind::Dotted { parent, .. },
                     ..
-                } = raw
+                }) = self.get_mut(id)
                 {
-                    if *s == section && p.starts_with(&path) {
-                        *s = Id::DANGLING;
-                    }
+                    *parent = Id::DANGLING;
                 }
             }
         }

@@ -44,6 +44,40 @@ fn dotted_keys() {
     assert_eq!(error.span(), 2 * (LIMIT + 1)..2 * (LIMIT + 1) + 1);
 }
 
+/// The size of what is stored for a document should grow with its text, not
+/// with its text times its depth.
+#[test]
+fn stored_size() {
+    #[track_caller]
+    fn check(input: impl Fn(&str) -> String, edit: impl Fn(&mut Document)) {
+        let size = |n: usize| {
+            // Long segments outweigh everything else stored for a table.
+            let path = alloc::vec!["a".repeat(200); n].join(".");
+            let mut doc = accept(&input(&path));
+            edit(&mut doc);
+            format!("{:?}", doc.data()).len()
+        };
+
+        let (half, full) = (size(LIMIT / 2), size(LIMIT));
+        assert!(full < half / 2 * 5, "{half} to {full}");
+    }
+
+    check(|path| format!("{path} = 1\n"), |_| {});
+    check(|path| format!("x = {{ {path} = 1 }}\n"), |_| {});
+    check(|path| format!("[{path}]\n"), |_| {});
+    check(|path| format!("[[{path}]]\n"), |_| {});
+
+    // The first table gets a header, and the ones below it a new section.
+    check(
+        |path| format!("[{path}]\n"),
+        |doc| {
+            let mut root = doc.as_mut().into_table_mut().unwrap();
+            let mut first = root.get_mut("a".repeat(200)).unwrap();
+            first.as_table_mut().unwrap().insert_i64("b", 1);
+        },
+    );
+}
+
 #[test]
 fn headers() {
     accept(&format!("[{}]\n", key(LIMIT + 1)));

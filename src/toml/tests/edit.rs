@@ -2228,6 +2228,66 @@ fn emptied_parents_are_attached_again() {
 }
 
 #[test]
+fn emptied_table_follows_its_parent() {
+    let emptied = |doc: &mut Document, path: &[&str]| {
+        let mut table = table(doc, path);
+        table.clear();
+        table.id()
+    };
+
+    let insert = |doc: &mut Document, id| {
+        let mut table = doc.value_mut(id).into_table_mut().unwrap();
+        table.insert_i64("w", 2);
+    };
+
+    // The parent is renamed.
+    edit(
+        "x.q = 1\nx.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc, &["x", "y"]);
+            assert!(root(doc).rename("x", "r"));
+            insert(doc, id);
+        },
+        "r.q = 1\nr.y.w = 2\n",
+    );
+
+    // Another table takes the place of the parent, and is renamed.
+    edit(
+        "x.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc, &["x", "y"]);
+            root(doc).insert_implicit_table("x").insert_table("q");
+            assert!(root(doc).rename("x", "r"));
+            insert(doc, id);
+        },
+        "r.y.w = 2\n\n[r.q]\n",
+    );
+
+    // Another table takes the place of the parent, and gets a header.
+    edit(
+        "x.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc, &["x", "y"]);
+            root(doc).insert_implicit_table("x").insert_i64("q", 1);
+            insert(doc, id);
+        },
+        "[x]\nq = 1\ny.w = 2\n",
+    );
+
+    // Another table takes the place of the parent, and is removed.
+    edit(
+        "x.y.z = 1\n",
+        |doc| {
+            let id = emptied(doc, &["x", "y"]);
+            root(doc).insert_implicit_table("x").insert_i64("q", 1);
+            assert!(root(doc).remove("x"));
+            insert(doc, id);
+        },
+        "",
+    );
+}
+
+#[test]
 fn inline_table_id() {
     let id_of = |doc: &Document| {
         let root = doc.as_ref().as_table().unwrap();

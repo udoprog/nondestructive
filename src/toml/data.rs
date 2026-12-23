@@ -154,15 +154,19 @@ pub(crate) enum TableKind {
     /// The logical table of the inline table `owner`.
     Inline { owner: Id },
     /// A table without a header of its own, defined by dotted keys or by
-    /// the header of a sub-table. Its keys are written as `path.key` in the
-    /// section of `section`, a table which is not dotted.
+    /// the header of a sub-table. It is at `key` in `parent`, and keeps
+    /// pointing there while it is out of the document for being empty.
+    ///
+    /// Its keys are written in the section of the closest table above it
+    /// which is not dotted, after the keys leading to it from there. See
+    /// [`Data::section_of`].
     ///
     /// An `implicit` table is only written through the headers of its
     /// sub-tables, like `a` in a document with `[a.b]` but no `[a]`. It
     /// gets a header of its own once a key is inserted into it.
     Dotted {
-        section: Id,
-        path: Vec<Box<str>>,
+        parent: Id,
+        key: Box<str>,
         implicit: bool,
     },
 }
@@ -241,10 +245,12 @@ impl Data {
         self.values.iter_mut()
     }
 
-    /// The value added last of those matching `f`.
-    pub(crate) fn find_last(&self, f: impl Fn(&Raw) -> bool) -> Option<Id> {
-        let n = self.values.iter().rposition(f)?;
-        Some(Id(NonZeroUsize::MIN.saturating_add(n)))
+    /// Every value with its identifier, in the order they were added.
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = (Id, &Raw)> {
+        self.values
+            .iter()
+            .enumerate()
+            .map(|(n, raw)| (Id(NonZeroUsize::MIN.saturating_add(n)), raw))
     }
 
     #[inline]
