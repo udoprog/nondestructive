@@ -6,6 +6,7 @@ use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::toml::body::{above, trim_blank_lines};
 use crate::toml::data::{ArrayItem, Data, Id, InlineItem, Item, Raw, StringKind, TableKind};
 use crate::toml::{datetime, Datetime};
 
@@ -44,91 +45,166 @@ impl Separated for InlineItem {
     }
 }
 
-/// Insert `item` at `index`, or push it if `index` is past the end, copying
-/// the separators of its neighbours. The first item of an empty list gets
-/// `pad` as its prefix and suffix.
+/// Test if trivia ends in a comment, which goes on until a line ending.
+fn ends_in_comment(s: &str) -> bool {
+    s.rsplit('\n').next().is_some_and(|line| line.contains('#'))
+}
+
+/// The indentation of the last comment on a line of its own.
+fn comment_indent(s: &str) -> &str {
+    after_line(s)
+        .lines()
+        .rfind(|line| line.contains('#'))
+        .and_then(|line| line.split_once('#'))
+        .map_or("", |(lead, _)| lead)
+}
+
+/// Insert `item` at `index`, or push it if `index` is past the end, spaced
+/// like its neighbours. The first item of an empty list without any trivia
+/// is surrounded with `pad`.
 ///
-/// In a multi-line list a trailing comment stays on the line it is on.
+/// The comments directly above an item and the one after it on its line stay
+/// with it.
 fn insert_separated<T>(
     items: &mut Vec<T>,
     trailing: &mut Box<str>,
     index: usize,
     mut item: T,
-    pad: (&str, &str),
+    pad: &str,
 ) where
     T: Separated,
 {
-    if index >= items.len() {
-        match items.last_mut() {
-            None => {
-                *item.prefix() = pad.0.into();
-                *item.suffix() = pad.1.into();
-                *item.comma() = false;
-            }
-            Some(last) => {
-                let last_prefix = last.prefix().clone();
+    let Some(at) = items.get_mut(index) else {
+        push_separated(items, trailing, item, pad);
+        return;
+    };
 
-                let next = if *last.comma() {
-                    *item.comma() = true;
-                    trailing
-                } else {
-                    *last.comma() = true;
-                    last.suffix()
-                };
+    let prefix = core::mem::take(at.prefix());
+    let (tail, rest) = split_line(&prefix);
 
-                let (tail, rest) = split_line(next);
+    if rest.is_empty() {
+        *at.prefix() = " ".into();
+        *item.prefix() = prefix;
+    } else {
+        let nl = newline_of(rest);
+        let lines = after_line(&prefix);
 
-                if rest.is_empty() {
-                    *item.suffix() = core::mem::take(next);
+        // Comments at the top which are set apart from the first item stay
+        // there.
+        let keep = if index == 0 { above(lines) } else { 0 };
 
-                    *item.prefix() = if last_prefix.is_empty() {
-                        " ".into()
-                    } else {
-                        last_prefix
-                    };
-                } else {
-                    let mut prefix = String::from(tail);
-                    prefix.push_str(newline_of(rest));
-                    prefix.push_str(indent(&last_prefix));
-                    *item.prefix() = prefix.into();
+        let mut before = String::from(tail);
+        before.push_str(nl);
+        before.push_str(lines.get(..keep).unwrap_or_default());
+        before.push_str(indent(rest));
 
-                    let rest: Box<str> = rest.into();
+        let mut after = String::from(nl);
+        after.push_str(lines.get(keep..).unwrap_or_default());
 
-                    if *item.comma() {
-                        *next = rest;
-                    } else {
-                        *item.suffix() = rest;
-                        *next = Box::default();
-                    }
-                }
-            }
+        *at.prefix() = after.into();
+        *item.prefix() = before.into();
+    }
+
+    *item.comma() = true;
+    items.insert(index, item);
+}
+
+/// Insert `item` at the end, see [`insert_separated`].
+fn push_separated<T>(items: &mut Vec<T>, trailing: &mut Box<str>, mut item: T, pad: &str)
+where
+    T: Separated,
+{
+    // The line ending and indentation of the last item to start a line.
+    let mut line = String::new();
+
+    for item in items.iter_mut().rev() {
+        let (_, rest) = split_line(item.prefix());
+
+        if !rest.is_empty() {
+            line.push_str(newline_of(rest));
+            line.push_str(indent(rest));
+            break;
+        }
+    }
+
+    let Some(last) = items.last_mut() else {
+        *item.comma() = false;
+
+        if trailing.is_empty() {
+            *item.prefix() = pad.into();
+            *item.suffix() = pad.into();
+        } else if trailing.contains('#') {
+            // The comments stay before the item.
+            let at = trailing.rfind('\n').map_or(0, |n| n.saturating_add(1));
+
+            let mut before = String::from(trailing.get(..at).unwrap_or_default());
+            before.push_str(comment_indent(trailing));
+
+            let mut after = String::from(newline_of(split_line(trailing).1));
+            after.push_str(trailing.get(at..).unwrap_or_default());
+
+            *item.prefix() = before.into();
+            *trailing = after.into();
+        } else if trailing.contains('\n') {
+            *item.prefix() = pad.into();
+        } else {
+            *item.prefix() = trailing.clone();
         }
 
         items.push(item);
         return;
+    };
+
+    let last_prefix = last.prefix().clone();
+    *item.comma() = *last.comma();
+
+    let next = if core::mem::replace(last.comma(), true) {
+        trailing
+    } else {
+        last.suffix()
+    };
+
+    let (tail, rest) = split_line(next);
+
+    if rest.is_empty() {
+        *item.prefix() = if last_prefix.contains('\n') {
+            line.into()
+        } else if last_prefix.is_empty() {
+            " ".into()
+        } else {
+            last_prefix
+        };
+
+        if !*item.comma() {
+            *item.suffix() = core::mem::take(next);
+        }
+    } else {
+        let mut prefix = String::from(tail);
+
+        if line.is_empty() {
+            prefix.push_str(newline_of(rest));
+        } else {
+            prefix.push_str(&line);
+        }
+
+        *item.prefix() = prefix.into();
+        let rest: Box<str> = rest.into();
+
+        if *item.comma() {
+            *next = rest;
+        } else {
+            *item.suffix() = rest;
+            *next = Box::default();
+        }
     }
 
-    let Some(at) = items.get_mut(index) else {
-        return;
-    };
-
-    *item.prefix() = core::mem::take(at.prefix());
-    *item.comma() = true;
-
-    *at.prefix() = match split_line(item.prefix().as_ref()) {
-        (_, "") => " ".into(),
-        (_, rest) => {
-            let mut prefix = String::from(newline_of(rest));
-            prefix.push_str(indent(rest));
-            prefix.into()
-        }
-    };
-
-    items.insert(index, item);
+    items.push(item);
 }
 
-/// Remove the item at `index`, handing its separators to its neighbours.
-fn remove_separated<T>(items: &mut Vec<T>, index: usize) -> bool
+/// Remove the item at `index` with the comments directly above it and the
+/// one after it on its line. Comments set apart from it by a blank line, and
+/// those of its neighbours, stay.
+fn remove_separated<T>(items: &mut Vec<T>, trailing: &mut Box<str>, index: usize) -> bool
 where
     T: Separated,
 {
@@ -137,19 +213,116 @@ where
     }
 
     let mut removed = items.remove(index);
+    let prefix = core::mem::take(removed.prefix());
+    let (head, rest) = split_line(&prefix);
 
-    if index == items.len() {
-        if let Some(prev) = items.last_mut() {
-            *prev.comma() = *removed.comma();
-            *prev.suffix() = core::mem::take(removed.suffix());
-        }
-    } else if index == 0 {
-        if let Some(next) = items.first_mut() {
-            *next.prefix() = core::mem::take(removed.prefix());
-        }
+    // The rest of the line before the item, unless the item is on it too.
+    let head = if rest.is_empty() { "" } else { head };
+    let lines = after_line(&prefix);
+
+    let kept = lines
+        .get(..above(lines))
+        .filter(|kept| kept.contains('#'))
+        .unwrap_or_default();
+
+    let Some(next) = items.get_mut(index) else {
+        remove_last(items, trailing, removed, (head, rest, kept));
+        return true;
+    };
+
+    let next = next.prefix();
+    let (_, next_rest) = split_line(next);
+
+    // An item on the same line as the removed one takes its place, and so
+    // does the next one if it was the first.
+    if rest.is_empty() && (next_rest.is_empty() || index == 0 && !next_rest.contains('#')) {
+        *next = prefix;
+        return true;
     }
 
+    let mut out = String::from(head);
+
+    if next_rest.is_empty() {
+        out.push_str(newline_of(rest));
+        out.push_str(kept);
+        out.push_str(indent(rest));
+    } else if index == 0 || !kept.is_empty() {
+        out.push_str(newline_of(next_rest));
+        out.push_str(kept);
+        out.push_str(trim_blank_lines(after_line(next)));
+    } else {
+        out.push_str(next_rest);
+    }
+
+    *next = out.into();
     true
+}
+
+/// Hand the trivia around the last item, which has been taken out of `items`,
+/// to the item before it, or to the list if there is none. `before` is the
+/// trivia before it: the rest of the line before, the lines after that, and
+/// the comments among them which stay.
+fn remove_last<T>(
+    items: &mut [T],
+    trailing: &mut Box<str>,
+    mut removed: T,
+    before: (&str, &str, &str),
+) where
+    T: Separated,
+{
+    let (head, rest, kept) = before;
+    let comma = *removed.comma();
+
+    let end = if comma {
+        core::mem::take(trailing)
+    } else {
+        core::mem::take(removed.suffix())
+    };
+
+    let (_, end_rest) = split_line(&end);
+    let mut prev = items.last_mut();
+
+    // A comment between the item before and its comma, which goes away.
+    let between = prev
+        .as_mut()
+        .filter(|_| !comma)
+        .map(|prev| core::mem::take(prev.suffix()))
+        .filter(|suffix| suffix.contains('#'))
+        .unwrap_or_default();
+
+    let nl = [rest, end_rest, split_line(&between).1]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .map_or("\n", newline_of);
+
+    let mut out = String::from(between.trim_end());
+
+    if !out.is_empty() && head.contains('#') {
+        out.push_str(nl);
+    }
+
+    out.push_str(head);
+
+    if !kept.is_empty() {
+        out.push_str(nl);
+        out.push_str(kept);
+        out.push_str(trim_blank_lines(after_line(&end)));
+    } else if !end_rest.is_empty() {
+        out.push_str(end_rest);
+    } else if ends_in_comment(&out) {
+        out.push_str(nl);
+    } else {
+        out = String::from(end);
+    }
+
+    match prev {
+        Some(prev) if !comma => {
+            *prev.comma() = false;
+            *prev.suffix() = out.into();
+        }
+        None if !out.contains('#') => *trailing = Box::default(),
+        _ => *trailing = out.into(),
+    }
 }
 
 /// Split trivia at its first line ending, into the rest of the line before
@@ -1033,8 +1206,6 @@ impl Data {
                     .or(items.last())
                     .map_or_else(|| " = ".into(), |item| item.eq.clone());
 
-                let pad = (" ", if trailing.is_empty() { " " } else { "" });
-
                 let item = InlineItem {
                     prefix: Box::default(),
                     key,
@@ -1045,7 +1216,7 @@ impl Data {
                     comma: false,
                 };
 
-                insert_separated(items, trailing, index, item, pad);
+                insert_separated(items, trailing, index, item, " ");
             }
             TableKind::Root | TableKind::Header => {
                 let start = self.section_start(section)?;
@@ -1582,12 +1753,15 @@ impl Data {
 
         match self.kind(section) {
             Some(&TableKind::Inline { owner }) => {
-                if let Some(Raw::InlineTable { items, .. }) = self.get_mut(owner) {
+                if let Some(Raw::InlineTable {
+                    items, trailing, ..
+                }) = self.get_mut(owner)
+                {
                     while let Some(n) = items
                         .iter()
                         .rposition(|i| i.path.starts_with(&path) && Some(i.value) != keep)
                     {
-                        remove_separated(items, n);
+                        remove_separated(items, trailing, n);
                     }
                 }
             }
@@ -1711,7 +1885,7 @@ impl Data {
             comma: false,
         };
 
-        insert_separated(items, trailing, index, item, ("", ""));
+        insert_separated(items, trailing, index, item, "");
         Some(value)
     }
 
@@ -1801,7 +1975,7 @@ impl Data {
     /// tables.
     pub(crate) fn remove_element(&mut self, array: Id, index: usize) -> bool {
         match self.get_mut(array) {
-            Some(Raw::Array { items, .. }) => remove_separated(items, index),
+            Some(Raw::Array { items, trailing }) => remove_separated(items, trailing, index),
             Some(Raw::TableArray(tables)) => {
                 if index >= tables.len() {
                     return false;

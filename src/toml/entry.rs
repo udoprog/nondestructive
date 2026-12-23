@@ -8,7 +8,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::toml::body::attached;
+use crate::toml::body::{above, attached, trim_blank_lines};
 use crate::toml::data::{Data, Id, Item, Raw, TableKind};
 use crate::toml::edit::{after_line, format_path, segment_spans, split_line};
 use crate::toml::parsing::Parser;
@@ -108,21 +108,6 @@ fn slot(text: &str, depth: usize) -> Option<Range<usize>> {
     let start = spans.first()?.0;
     let end = spans.get(depth)?.1;
     Some(start..end)
-}
-
-/// `s` without the blank lines it starts with.
-fn trim_blank_lines(s: &str) -> &str {
-    let mut offset = 0usize;
-
-    for line in s.split_inclusive('\n') {
-        if !line.ends_with('\n') || !line.trim_start_matches([' ', '\t', '\r', '\n']).is_empty() {
-            break;
-        }
-
-        offset = offset.saturating_add(line.len());
-    }
-
-    s.get(offset..).unwrap_or_default()
 }
 
 /// The text before item `n` which belongs to it: the comments and blank
@@ -317,9 +302,7 @@ impl Data {
                 taken.then(|| {
                     // The blank lines before the comments stay too.
                     let prefix = item.prefix();
-                    let rest = prefix.get(attached(prefix)..).unwrap_or_default();
-                    let keep = prefix.len().saturating_sub(trim_blank_lines(rest).len());
-                    (String::from(prefix), keep)
+                    (String::from(prefix), above(prefix))
                 })
             }
             None => None,

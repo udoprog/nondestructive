@@ -228,6 +228,9 @@ impl<'a> ArrayMut<'a> {
     /// table of an array of tables is removed with its header, section and
     /// sub-tables.
     ///
+    /// The comments directly above a value of an inline array, and the one
+    /// after it on its line, are removed with it.
+    ///
     /// # Examples
     ///
     /// ```

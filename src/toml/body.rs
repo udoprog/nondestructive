@@ -59,6 +59,28 @@ pub(crate) fn attached(s: &str) -> usize {
     found
 }
 
+/// `s` without the blank lines it starts with.
+pub(crate) fn trim_blank_lines(s: &str) -> &str {
+    let mut offset = 0usize;
+
+    for line in s.split_inclusive('\n') {
+        if !line.ends_with('\n') || !line.trim_start_matches([' ', '\t', '\r', '\n']).is_empty() {
+            break;
+        }
+
+        offset = offset.saturating_add(line.len());
+    }
+
+    s.get(offset..).unwrap_or_default()
+}
+
+/// The offset in the trivia before an item where the comments directly above
+/// it start, or its own line if there are none.
+pub(crate) fn above(s: &str) -> usize {
+    let rest = s.get(attached(s)..).unwrap_or_default();
+    s.len().saturating_sub(trim_blank_lines(rest).len())
+}
+
 impl Data {
     /// Locate the body of a root or header table.
     ///

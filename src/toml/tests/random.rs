@@ -510,3 +510,121 @@ fn random_edits() {
         }
     }
 }
+
+/// A multi-line array of the values from 1 to `len`, where some have a
+/// comment above them or after them, and some comments are set apart.
+fn commented_array(rng: &mut Rng, len: usize) -> String {
+    let mut lines = alloc::vec![String::from("a = [")];
+
+    for n in 1..=len {
+        if rng.below(3) == 0 {
+            lines.extend([String::new(), format!("  # section {n}"), String::new()]);
+        }
+
+        if rng.below(2) == 0 {
+            lines.push(format!("  # about {n}"));
+        }
+
+        let comma = if n < len || rng.below(2) == 0 {
+            ","
+        } else {
+            ""
+        };
+
+        lines.push(match rng.below(2) {
+            0 => format!("  {n}{comma} # after {n}"),
+            _ => format!("  {n}{comma}"),
+        });
+    }
+
+    lines.push(String::from("]\n"));
+    lines.join(["\n", "\r\n"][rng.below(2)])
+}
+
+/// The text of every comment.
+fn comments(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter_map(|line| Some(line.split_once("# ")?.1))
+}
+
+/// Check that every comment about a value in `text` is next to it, and that
+/// the others are set apart.
+#[track_caller]
+fn check_comments(text: &str, log: &str) {
+    let mut above = "";
+
+    for line in text.lines().map(str::trim) {
+        let value = line.split([',', ' ']).next().unwrap_or_default();
+
+        if let Some((_, of)) = line.split_once("# after ") {
+            assert_eq!(value, of, "{log}");
+        }
+
+        if let Some(of) = above.strip_prefix("# about ") {
+            assert_eq!(value, of, "{log}");
+        }
+
+        if value.parse::<usize>().is_ok() {
+            assert!(!above.starts_with("# section "), "{log}");
+        }
+
+        above = line;
+    }
+}
+
+#[test]
+fn array_comments_stay_with_their_values() {
+    for seed in 0..2000 {
+        let mut rng = Rng(seed);
+        let len = rng.below(5);
+        let input = commented_array(&mut rng, len);
+
+        let mut log = input.clone();
+        let mut doc = toml::from_slice(&input).unwrap();
+        let mut model = (1..=len).collect::<Vec<_>>();
+
+        for next in 100..108 {
+            let mut root = doc.as_mut().into_table_mut().unwrap();
+            let mut array = root.get_mut("a").unwrap().into_array_mut().unwrap();
+            let index = rng.index(model.len());
+
+            let edit = if rng.below(2) == 0 {
+                array.insert_i64(index, i64::try_from(next).unwrap());
+                model.insert(index.min(model.len()), next);
+                format!("--- insert {next} at {index}\n")
+            } else {
+                assert_eq!(array.remove(index), index < model.len());
+
+                if index < model.len() {
+                    model.remove(index);
+                }
+
+                format!("--- remove {index}\n")
+            };
+
+            let text = doc.to_string();
+            log.push_str(&edit);
+            log.push_str(&text);
+
+            let mut values = match toml::from_slice(&text) {
+                Ok(doc) => Node::new(doc.as_ref()).at(&[Step::Key("a".into())]).clone(),
+                Err(error) => panic!("{error}:\n{log}"),
+            };
+
+            let expected = model
+                .iter()
+                .map(|n| Node::Int(i64::try_from(*n).unwrap()))
+                .collect::<Vec<_>>();
+
+            assert_eq!(*values.items(), expected, "{log}");
+
+            let expected = comments(&input).filter(|comment| {
+                let (kind, n) = comment.split_once(' ').unwrap();
+                kind == "section" || model.contains(&n.parse().unwrap())
+            });
+
+            assert!(comments(&text).eq(expected), "{log}");
+            check_comments(&text, &log);
+        }
+    }
+}

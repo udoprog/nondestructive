@@ -3,7 +3,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::toml::{self, Any, Date, Datetime, Document, TableMut, Value};
+use crate::toml::{self, Any, ArrayMut, Date, Datetime, Document, TableMut, Value};
 
 /// A canonical form of a value, with keys sorted.
 fn canonical(value: Value<'_>) -> String {
@@ -393,7 +393,7 @@ fn inline_array() {
                 .unwrap();
             a.insert_i64(0, 0);
         },
-        "a = [\n  # first\n  0,\n  1,\n]\n",
+        "a = [\n  0,\n  # first\n  1,\n]\n",
     );
 
     edit(
@@ -408,6 +408,116 @@ fn inline_array() {
         },
         "a = []\n",
     );
+}
+
+/// Edit the array `a` of `a = {input}`, with both kinds of line endings.
+#[track_caller]
+fn edit_array(input: &str, f: impl Fn(&mut ArrayMut<'_>), expected: &str) {
+    for nl in ["\n", "\r\n"] {
+        edit(
+            &format!("a = {input}\n").replace('\n', nl),
+            |doc| {
+                let mut a = root(doc).get_into_mut("a").unwrap();
+                f(&mut a.as_array_mut().unwrap());
+            },
+            &format!("a = {expected}\n").replace('\n', nl),
+        );
+    }
+}
+
+#[test]
+fn remove_from_array_with_comments() {
+    #[track_caller]
+    fn remove(input: &str, index: usize, expected: &str) {
+        edit_array(input, |a| assert!(a.remove(index)), expected);
+    }
+
+    let after = "[\n  1, # one\n  2, # two\n  3, # three\n]";
+    remove(after, 0, "[\n  2, # two\n  3, # three\n]");
+    remove(after, 1, "[\n  1, # one\n  3, # three\n]");
+    remove(after, 2, "[\n  1, # one\n  2, # two\n]");
+    remove("[\n  1, # one\n  2 # two\n]", 1, "[\n  1 # one\n]");
+    remove("[\n  1, # one\n  2]", 1, "[\n  1 # one\n]");
+    remove("[\n  1 # one\n  , 2]", 1, "[\n  1 # one\n]");
+    remove(
+        "[\n  1 # one\n  , # comma\n  2]",
+        1,
+        "[\n  1 # one\n # comma\n]",
+    );
+
+    let above = "[\n  # about one\n  1,\n  # about two\n  2,\n  # about three\n  3,\n]";
+    remove(above, 0, "[\n  # about two\n  2,\n  # about three\n  3,\n]");
+    remove(above, 1, "[\n  # about one\n  1,\n  # about three\n  3,\n]");
+    remove(above, 2, "[\n  # about one\n  1,\n  # about two\n  2,\n]");
+
+    // Comments set apart by a blank line stay.
+    let apart = "[ # a\n  # head\n\n  # about one\n  1,\n\n  # rest\n\n  2,\n  # end\n]";
+    remove(apart, 0, "[ # a\n  # head\n\n  # rest\n\n  2,\n  # end\n]");
+    remove(
+        apart,
+        1,
+        "[ # a\n  # head\n\n  # about one\n  1,\n\n  # rest\n\n  # end\n]",
+    );
+    edit_array(
+        apart,
+        |a| {
+            a.clear();
+            assert!(a.is_empty());
+        },
+        "[ # a\n  # head\n\n  # rest\n\n  # end\n]",
+    );
+
+    // Several values on a line.
+    remove(
+        "[\n  # pair\n  1, 2, # end\n  3\n]",
+        0,
+        "[\n  2, # end\n  3\n]",
+    );
+    remove("[\n  1, 2, # end\n  3\n]", 1, "[\n  1,\n  3\n]");
+    remove("[1,\n  2,\n  3]", 0, "[2,\n  3]");
+    remove("[1,\n  # about two\n  2]", 0, "[\n  # about two\n  2]");
+    remove("[1, 2, ]", 1, "[1, ]");
+    remove("[ 1, 2 ]", 1, "[ 1 ]");
+    remove("[\n  1,\n]", 0, "[]");
+}
+
+#[test]
+fn insert_into_array_with_comments() {
+    #[track_caller]
+    fn insert(input: &str, index: usize, expected: &str) {
+        edit_array(input, |a| a.insert_i64(index, 9), expected);
+    }
+
+    #[track_caller]
+    fn push(input: &str, expected: &str) {
+        edit_array(input, |a| a.push_i64(9), expected);
+    }
+
+    push("[\n  # about one\n  1]", "[\n  # about one\n  1,\n  9]");
+    push("[1, # one\n  2]", "[1, # one\n  2,\n  9]");
+    push(
+        "[\n  1, # one\n  # end\n]",
+        "[\n  1, # one\n  9,\n  # end\n]",
+    );
+    insert(
+        "[\n  1, # one\n  # about two\n  2,\n]",
+        1,
+        "[\n  1, # one\n  9,\n  # about two\n  2,\n]",
+    );
+    insert(
+        "[ # a\n  # head\n\n  # about one\n  1,\n]",
+        0,
+        "[ # a\n  # head\n\n  9,\n  # about one\n  1,\n]",
+    );
+
+    push("[1, 2, ]", "[1, 2, 9, ]");
+    push("[ ]", "[ 9 ]");
+    push("[\n  1, 2,\n  3, 4\n]", "[\n  1, 2,\n  3, 4,\n  9\n]");
+    push("[\n  1, 2]", "[\n  1, 2, 9]");
+
+    // The comments of an empty array stay before the first value.
+    push("[\n  # none\n]", "[\n  # none\n  9\n]");
+    push("[ # none\n]", "[ # none\n9\n]");
 }
 
 #[test]
