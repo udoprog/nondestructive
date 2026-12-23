@@ -5,6 +5,7 @@ use bstr::ByteSlice;
 use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id, StringId};
+use crate::yaml::gap::BlockScalar;
 use crate::yaml::prefix;
 use crate::yaml::serde_hint::RawNumberHint;
 use crate::yaml::sink::Sink;
@@ -135,6 +136,7 @@ fn quote_block(raw: Raw) -> Raw {
 /// A block reads its final line break from the following text, so one is
 /// added to the document suffix when the block ends the document without one.
 /// A keeping block also takes the empty lines that follow it into its value.
+/// A comment on the line the block was placed on goes after its indicators.
 pub(crate) fn settle_block(data: &mut Data, id: Id) {
     let Raw::String(string) = data.raw(id) else {
         return;
@@ -145,97 +147,50 @@ pub(crate) fn settle_block(data: &mut Data, id: Id) {
         return;
     }
 
-    let original = string.original;
-    let mut value = data.str(string.id).to_vec();
-
-    let keep = data
-        .str(original)
-        .iter()
-        .take_while(|&&b| b != NEWLINE)
-        .any(|&b| b == b'+');
-
-    let (mut following, end) = following(data, id);
-
-    if end {
-        if following.is_empty()
-            && value.last() == Some(&NEWLINE)
-            && data.suffix().first() != Some(&NEWLINE)
-        {
-            let mut suffix = Vec::new();
-            suffix.push(NEWLINE);
-            suffix.extend_from_slice(data.suffix());
-            let suffix = data.insert_str(suffix);
-            data.set_suffix(suffix);
-        }
-
-        following.extend_from_slice(data.suffix());
-    }
-
-    if !keep {
-        return;
-    }
-
-    let Some(rest) = following.strip_prefix(&[NEWLINE]) else {
+    let Some(scalar) = BlockScalar::of(data, string) else {
         return;
     };
 
-    // Each following line of only spaces is an empty line of the block.
-    let empty = rest
-        .split_inclusive(|&b| b == NEWLINE)
-        .take_while(|line| {
-            line.split_last()
-                .is_some_and(|(&last, line)| last == NEWLINE && line.iter().all(|&b| b == SPACE))
-        })
-        .count();
+    let mut original = string.original;
+    let value = string.id;
+    let comment = data.take_line(id);
 
-    if empty > 0 {
-        value.resize(value.len().wrapping_add(empty), NEWLINE);
+    if !comment.is_empty() {
+        let source = data.str(original);
+        let (header, body) = source.split_at_checked(scalar.header).unwrap_or_default();
+        let source = [header, &comment, body].concat();
+        original = data.insert_str(source);
+        data.replace(
+            id,
+            Raw::String(self::String::new(RawStringKind::Original, value, original)),
+        );
+    }
+
+    let Some(breaks) = data.following_breaks(id) else {
+        return;
+    };
+
+    if breaks == 0 {
+        if data.str(value).ends_with(&[NEWLINE]) {
+            data.end_line(id);
+        }
+
+        return;
+    }
+
+    // Each line of only spaces after the first line break is an empty line of
+    // a keeping block.
+    let empty = breaks.saturating_sub(1);
+
+    if scalar.chomp == Some(b'+') && empty > 0 {
+        let mut value = data.str(value).to_vec();
+        value.resize(value.len().saturating_add(empty), NEWLINE);
         let value = data.insert_str(value);
         data.replace(
             id,
             Raw::String(self::String::new(RawStringKind::Original, value, original)),
         );
     }
-}
-
-/// The text between the value `id` and the next item of an enclosing
-/// collection, and whether the document suffix follows that text instead.
-fn following(data: &Data, mut id: Id) -> (Vec<u8>, bool) {
-    let mut text = Vec::new();
-
-    while let Some(item) = data.layout(id).parent {
-        let separator = match data.raw(item) {
-            Raw::MappingItem(item) => item.separator_prefix,
-            Raw::SequenceItem(item) => item.separator_prefix,
-            _ => return (text, false),
-        };
-
-        text.extend_from_slice(data.str(separator));
-
-        let Some(container) = data.layout(item).parent else {
-            return (text, false);
-        };
-
-        let items = match data.raw(container) {
-            Raw::Mapping(raw) => &raw.items,
-            Raw::Sequence(raw) => &raw.items,
-            _ => return (text, false),
-        };
-
-        let next = items
-            .iter()
-            .position(|&i| i == item)
-            .and_then(|n| items.get(n.wrapping_add(1)));
-
-        if let Some(&next) = next {
-            text.extend_from_slice(data.prefix(next));
-            return (text, false);
-        }
-
-        id = container;
-    }
-
-    (text, true)
 }
 
 /// The indentation of a block mapping or sequence.
@@ -309,7 +264,7 @@ where
     let mut spaced = None;
 
     for part in &parts {
-        original.push(NEWLINE);
+        original.extend_from_slice(data.line_break());
 
         if part.is_empty() {
             breaks = breaks.wrapping_add(1);
@@ -418,7 +373,7 @@ impl Raw {
         let empty = match self {
             Raw::Null(Null::Empty) => return Ok(()),
             Raw::Mapping(raw) => !raw.is_flow() && raw.items.is_empty(),
-            Raw::Sequence(raw) => matches!(raw.kind, SequenceKind::Mapping) && raw.items.is_empty(),
+            Raw::Sequence(raw) => !raw.is_flow() && raw.items.is_empty(),
             _ => false,
         };
 
@@ -878,11 +833,16 @@ pub(crate) struct Sequence {
 }
 
 impl Sequence {
+    /// Test if this is a flow sequence, whose items are separated by `,`.
+    pub(crate) fn is_flow(&self) -> bool {
+        matches!(self.kind, SequenceKind::Inline { .. })
+    }
+
     fn write<S>(&self, data: &Data, o: &mut S) -> Result<(), S::Error>
     where
         S: ?Sized + Sink,
     {
-        let flow = matches!(self.kind, SequenceKind::Inline { .. });
+        let flow = self.is_flow();
 
         if flow {
             o.write(b"[")?;
@@ -1101,7 +1061,7 @@ impl MappingItem {
 
         if self.has_separator(data) {
             if let Some(indent) = self.separator_indent(data, indent) {
-                o.write(&[NEWLINE])?;
+                o.write(data.line_break())?;
 
                 for _ in 0..indent {
                     o.write(&[SPACE])?;

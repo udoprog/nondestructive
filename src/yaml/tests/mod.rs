@@ -4,6 +4,7 @@ mod actions;
 mod block;
 mod bom;
 mod depth;
+mod entry_text;
 mod escape;
 mod explicit_key;
 mod float_output;

@@ -5,8 +5,6 @@
 //! the `---` marker. All of these stay when the value is replaced, while the
 //! whitespace at the end is adapted to the new value where it has to be.
 
-use alloc::vec::Vec;
-
 use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::raw::{self, Raw, NEWLINE, SPACE};
 use crate::yaml::Null;
@@ -28,6 +26,7 @@ impl Data {
 
     /// Replace the value `id` with `raw`, which is not a block collection.
     pub(crate) fn set_value(&mut self, id: Id, raw: Raw) {
+        self.clear_rest(id);
         let is_item = self.parent_is_item(id);
 
         let raw = if is_item && self.in_flow(id) {
@@ -38,6 +37,7 @@ impl Data {
 
         if matches!(raw, Raw::Null(raw::Null::Empty)) {
             self.set_empty(id);
+            self.settle_root(id);
             return;
         }
 
@@ -178,7 +178,7 @@ impl Data {
         let mut prefix = text.to_vec();
 
         if comment {
-            push_line(&mut prefix, parent.map_or(0, |n| n.saturating_add(2)));
+            self.push_line(&mut prefix, parent.map_or(0, |n| n.saturating_add(2)));
         } else {
             prefix.push(SPACE);
         }
@@ -191,7 +191,8 @@ impl Data {
     /// the collection.
     ///
     /// The collection starts on a line of its own, or directly after the `-` of
-    /// a sequence item when nothing else is on that line.
+    /// a sequence item when nothing else is on that line. In the first case a
+    /// comment after the value stays on the line it is on.
     pub(crate) fn collection_prefix(&mut self, id: Id) -> (usize, StringId) {
         let prefix = self.layout(id).prefix;
         let is_item = self.parent_is_item(id);
@@ -237,7 +238,8 @@ impl Data {
         };
 
         let mut prefix = text.to_vec();
-        push_line(&mut prefix, indent);
+        prefix.extend(self.take_comment(id));
+        self.push_line(&mut prefix, indent);
         (indent, self.insert_str(prefix))
     }
 }
@@ -245,14 +247,9 @@ impl Data {
 fn is_block_collection(raw: &Raw) -> bool {
     match raw {
         Raw::Mapping(raw) => !raw.is_flow(),
-        Raw::Sequence(raw) => matches!(raw.kind, raw::SequenceKind::Mapping),
+        Raw::Sequence(raw) => !raw.is_flow(),
         _ => false,
     }
-}
-
-fn push_line(out: &mut Vec<u8>, indent: usize) {
-    out.push(NEWLINE);
-    out.resize(out.len().saturating_add(indent), SPACE);
 }
 
 /// Split a prefix into its text and the whitespace after it.

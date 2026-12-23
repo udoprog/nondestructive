@@ -66,36 +66,6 @@ impl Data {
         self.line_prefix(last).unwrap_or(last)
     }
 
-    /// Split the prefix of `at` for an item inserted before it, returning the
-    /// prefix of the new item, or `None` if the prefix has no line break.
-    ///
-    /// The inverse of [`Data::take_first_prefix`]: the text before the first
-    /// line break (such as a comment trailing the previous item) stays on the
-    /// line of the previous item, followed by the new item on a line of its own
-    /// with the indentation of `at`. The rest, from the first line break on,
-    /// stays with `at`.
-    pub(crate) fn split_item_prefix(&mut self, at: Id) -> Option<StringId> {
-        let prefix = self.layout(at).prefix;
-        let line = self.line_prefix(prefix)?;
-
-        let string = self.str(prefix);
-        let n = string.iter().position(|&b| b == b'\n')?;
-        let start = if n > 0 && string[n - 1] == b'\r' {
-            n - 1
-        } else {
-            n
-        };
-
-        let mut head = string[..start].to_vec();
-        let tail = string[start..].to_vec();
-        head.extend_from_slice(self.str(line));
-
-        let head = self.insert_str(head);
-        let tail = self.insert_str(tail);
-        self.set_prefix(at, tail);
-        Some(head)
-    }
-
     /// The final line break and indentation of the prefix `prefix`, or `None`
     /// if it has no line break.
     ///
@@ -287,14 +257,11 @@ impl<'a> SequenceMut<'a> {
         Self { data, id }
     }
 
-    /// Make insertion prefix.
+    /// The prefix of an item on a line of its own.
     fn make_prefix(&mut self) -> StringId {
         let mut out = Vec::new();
-        out.push(raw::NEWLINE);
-        out.resize(
-            self.data.sequence(self.id).indent.saturating_add(1),
-            raw::SPACE,
-        );
+        let indent = self.data.sequence(self.id).indent;
+        self.data.push_line(&mut out, indent);
         self.data.insert_str(out)
     }
 
@@ -340,10 +307,9 @@ impl<'a> SequenceMut<'a> {
             }
 
             (self.data.flow_item_prefix(first, last, suffix), true)
-        } else if sequence.items.last().is_some() {
-            (self.make_prefix(), false)
         } else {
-            (self.data.insert_str(""), false)
+            let (last, indent) = (sequence.items.last().copied(), sequence.indent);
+            (self.data.append_prefix(last, indent), false)
         };
 
         let item_id = self
@@ -402,8 +368,8 @@ impl<'a> SequenceMut<'a> {
 
         let (item_prefix, separator_prefix) = match kind {
             raw::SequenceKind::Mapping => {
-                let item_prefix = if before.is_some() {
-                    match self.data.split_item_prefix(at) {
+                let item_prefix = if let Some(before) = before {
+                    match self.data.split_item_prefix(before, at) {
                         Some(prefix) => prefix,
                         None => self.make_prefix(),
                     }
@@ -430,8 +396,9 @@ impl<'a> SequenceMut<'a> {
                     None => None,
                 };
 
-                let item_prefix = if before.is_some() {
-                    self.data.split_item_prefix(at).unwrap_or(at_prefix)
+                let item_prefix = if let Some(before) = before {
+                    let prefix = self.data.split_item_prefix(before, at);
+                    prefix.unwrap_or(at_prefix)
                 } else {
                     let prefix = self
                         .data
@@ -662,22 +629,25 @@ impl<'a> SequenceMut<'a> {
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     pub fn remove(&mut self, index: usize) -> bool {
-        let raw = self.data.sequence_mut(self.id);
+        let sequence = self.data.sequence(self.id);
+        let before = index.checked_sub(1);
+        let before = before.and_then(|n| sequence.items.get(n).copied());
+        let after = sequence.items.get(index.saturating_add(1)).copied();
 
-        if raw.items.len() <= index {
+        let Some(&item) = sequence.items.get(index) else {
             return false;
+        };
+
+        if !sequence.is_flow() {
+            self.data.remove_gaps(item, before, after);
+        } else if let (None, Some(after)) = (before, after) {
+            self.data.take_first_prefix(item, after);
         }
 
-        let item = raw.items.remove(index);
-
-        if index == 0 {
-            if let Some(&next) = raw.items.first() {
-                self.data.take_first_prefix(item, next);
-            }
-        }
-
+        self.data.sequence_mut(self.id).items.remove(index);
         self.data.drop(item);
         self.reset_trailing();
+        self.data.settle_root(self.id);
         true
     }
 
@@ -707,6 +677,7 @@ impl<'a> SequenceMut<'a> {
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     pub fn clear(&mut self) {
+        self.data.clear_rest(self.id);
         let mut items = mem::take(&mut self.data.sequence_mut(self.id).items);
 
         for item in items.drain(..) {
@@ -715,6 +686,7 @@ impl<'a> SequenceMut<'a> {
 
         self.data.sequence_mut(self.id).items = items;
         self.reset_trailing();
+        self.data.settle_root(self.id);
     }
 
     /// Push a new null value and return a [`ValueMut`] to the newly pushed value.

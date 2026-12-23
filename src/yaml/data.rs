@@ -260,6 +260,10 @@ pub(crate) struct Data {
     #[cfg_attr(feature = "serde-edits", serde(default))]
     #[cfg_attr(feature = "musli02", musli(default))]
     pub(crate) bom: bool,
+    /// The first line of the document ends in `\r\n`.
+    #[cfg_attr(feature = "serde-edits", serde(default))]
+    #[cfg_attr(feature = "musli02", musli(default))]
+    pub(crate) crlf: bool,
 }
 
 impl Data {

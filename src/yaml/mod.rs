@@ -127,6 +127,7 @@ mod data;
 pub use self::data::Id;
 
 mod error;
+mod gap;
 pub use self::error::{Error, ErrorKind};
 
 mod document;

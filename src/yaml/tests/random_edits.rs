@@ -9,11 +9,7 @@ use anyhow::{ensure, Context, Result};
 
 use crate::yaml::{self, Any, Block, Chomp, Null, Separator, ValueMut};
 
-/// Documents to start from.
-///
-/// Comments after a value on its line and keeping block scalars (`|+`) are left
-/// out, since the text between two entries is not split between them yet. So
-/// are `\r\n` line breaks, since edits write `\n`.
+/// Documents to start from, each also used with `\r\n` line breaks.
 const DOCUMENTS: &[&str] = &[
     "",
     "---\n",
@@ -34,6 +30,17 @@ const DOCUMENTS: &[&str] = &[
     "{a: 1, b: [1, 2], c: {d: 3}, e, \"f\":4}\n",
     "a: [1,]\nb: {c: 1,}\nd: []\ne: {}\n",
     "a: [ &a 1 , !t 2 ]\nb: { c: &c 1 , d: !t 2 }\n",
+    "a: 1 # one\nb: two # two\n\n# about c\nc: # three\nd:\n  e: 4 # four\n  f: 5 # five\n",
+    "- 1 # one\n- # two\n- a: 3 # three\n  b: 4 # four\n# end\n- 5 # five",
+    "--- 1 # one\n",
+    "a: |+\n  x\n\n\nb: 1\n\nc: >+ # folded\n  y\n\n  \n# about d\nd: |+\n  z\n\n",
+    "- |+\n  x\n\n- - 1\n  - |+\n    y\n\n\n- 2\n\n- 3\n",
+    "a: |\n  x\nb:",
+    "a: |+\n  x",
+    "- 1\n- >\n  x\n  y",
+    "a:\n  b: |\n    x\n  ",
+    "a: 1 # one\n...\n",
+    "# head\n- 1\n... # end\n",
     "a: [\n    1,\n    # about 2\n    2,\n  ]\nb: {\n    c: 1,\n    d: [\n      2\n    ]\n  }\n",
 ];
 
@@ -62,8 +69,6 @@ const KEYS: &[&str] = &["a", "b", "c", "d", "e", "new", "a: b", "x, y", "1"];
 /// A small generator (`xorshift64*`), so that every run makes the same edits.
 struct Rng {
     state: u64,
-    /// Whether to write block scalars.
-    blocks: bool,
 }
 
 impl Rng {
@@ -184,12 +189,7 @@ impl Node {
 /// Set `value` and `node` to the same scalar, or to a collection with a few
 /// items. Returns a description of the edit.
 fn set(rng: &mut Rng, mut value: ValueMut<'_>, node: &mut Node, depth: usize) -> String {
-    let choice = match rng.below(if depth < 2 { 9 } else { 7 }) {
-        5 | 6 if !rng.blocks => 2,
-        choice => choice,
-    };
-
-    let (kind, name) = match choice {
+    let (kind, name) = match rng.below(if depth < 2 { 9 } else { 7 }) {
         0 => {
             let null = rng.pick(&[Null::Keyword, Null::Tilde, Null::Empty]);
             value.set_null(null);
@@ -215,7 +215,7 @@ fn set(rng: &mut Rng, mut value: ValueMut<'_>, node: &mut Node, depth: usize) ->
             let (lines, block, string) = block(rng);
             value.set_block(lines, block);
             (
-                Kind::String(string),
+                Kind::String(kept(string, block, value.as_ref())),
                 format!("set_block({lines:?}, {block:?})"),
             )
         }
@@ -266,9 +266,25 @@ fn block(rng: &mut Rng) -> (&'static [&'static str], Block, String) {
         (Block::Literal(Chomp::Strip), "\n", ""),
         (Block::Folded(Chomp::Clip), " ", "\n"),
         (Block::Folded(Chomp::Strip), " ", ""),
+        (Block::Literal(Chomp::Keep), "\n", "\n"),
+        (Block::Folded(Chomp::Keep), " ", "\n"),
     ]);
 
     (lines, block, format!("{}{end}", lines.join(separator)))
+}
+
+/// The string `value` holds after writing `string` as a block, which takes in
+/// the empty lines after it if it keeps them.
+fn kept(string: String, block: Block, value: yaml::Value<'_>) -> String {
+    let (Block::Literal(chomp) | Block::Folded(chomp)) = block;
+
+    if !matches!(chomp, Chomp::Keep) {
+        return string;
+    }
+
+    let found = value.as_str().expect("not a string");
+    assert_eq!(found.trim_end_matches('\n'), string.trim_end_matches('\n'));
+    found.to_string()
 }
 
 /// The item for `key`, added at `index` unless there already is one.
@@ -296,12 +312,7 @@ fn edit_mapping(
     let index = rng.below(items.len() + 2);
     let existing = items.iter().position(|(k, _)| k == key);
 
-    let choice = match rng.below(10) {
-        2 if !rng.blocks => 0,
-        choice => choice,
-    };
-
-    match choice {
+    match rng.below(10) {
         0 => {
             mapping.insert_u32(key, 8);
             item(items, usize::MAX, key).kind = Kind::Number(8);
@@ -316,7 +327,8 @@ fn edit_mapping(
         2 => {
             let (lines, block, string) = block(rng);
             mapping.insert_block_at(index, key, lines, block);
-            item(items, index, key).kind = Kind::String(string);
+            let value = mapping.as_ref().get(key).expect("missing key");
+            item(items, index, key).kind = Kind::String(kept(string, block, value));
             format!("insert_block_at({index}, {key:?}, {lines:?}, {block:?})")
         }
         3 => {
@@ -368,12 +380,7 @@ fn edit_sequence(
     let index = rng.below(items.len() + 2);
     let at = index.min(items.len());
 
-    let choice = match rng.below(10) {
-        2 if !rng.blocks => 0,
-        choice => choice,
-    };
-
-    match choice {
+    match rng.below(10) {
         0 => {
             sequence.push_u32(8);
             items.push(Node::new(Kind::Number(8)));
@@ -388,7 +395,8 @@ fn edit_sequence(
         2 => {
             let (lines, block, string) = block(rng);
             sequence.insert_block(index, lines, block);
-            items.insert(at, Node::new(Kind::String(string)));
+            let value = sequence.as_ref().get(at).expect("missing item");
+            items.insert(at, Node::new(Kind::String(kept(string, block, value))));
             format!("insert_block({index}, {lines:?}, {block:?})")
         }
         3 => {
@@ -492,6 +500,12 @@ fn check(doc: &yaml::Document, model: &Node) -> Result<yaml::Document> {
     let read = yaml::from_slice(&text)?;
     ensure!(read.to_string() == text, "text changes when read back");
 
+    // Parsing takes a final line of spaces for an empty line of a block which
+    // keeps those. Neither writing such a block nor libyaml does.
+    if text.contains('+') && text.ends_with(' ') && text.trim_end_matches(' ').ends_with('\n') {
+        return Ok(read);
+    }
+
     let expected = Node::read(doc.as_ref(), true)?;
     let found = Node::read(read.as_ref(), false)?;
     ensure!(found == expected, "read back as {found:?}");
@@ -508,17 +522,17 @@ fn edits_match_model() -> Result<()> {
 
     let mut rng = Rng {
         state: 0x9e37_79b9_7f4a_7c15,
-        blocks: true,
     };
 
-    for input in DOCUMENTS {
+    let documents = DOCUMENTS.iter().flat_map(|input| {
+        let crlf = input.contains('\n').then(|| input.replace('\n', "\r\n"));
+        [Some(input.to_string()), crlf].into_iter().flatten()
+    });
+
+    for input in documents {
         for _ in 0..ROUNDS {
-            let mut doc = yaml::from_slice(input)?;
+            let mut doc = yaml::from_slice(&input)?;
             let mut model = Node::read(doc.as_ref(), false)?;
-            let reread = !input.contains("# note");
-            // Without a final line break, one which a block scalar needs can go
-            // with the entry after it.
-            rng.blocks = input.ends_with('\n') && !doc.as_ref().is_null();
 
             for _ in 0..EDITS {
                 let before = doc.to_string();
@@ -531,11 +545,18 @@ fn edits_match_model() -> Result<()> {
                     )
                 })?;
 
+                let text = doc.to_string();
+
+                let crlf = text.matches("\r\n").count();
+
+                ensure!(
+                    crlf == 0 || crlf == text.matches('\n').count(),
+                    "{name}\nbefore: {before:?}\nmixed line breaks: {text:?}"
+                );
+
                 // Go on with the document as read back some of the time, since
-                // its parts are divided differently than after an edit. A
-                // comment after a key left without a value then belongs to
-                // the entry after it, which is left out as described above.
-                if reread && rng.below(3) == 0 {
+                // its parts are divided differently than after an edit.
+                if rng.below(3) == 0 {
                     model = Node::read(read.as_ref(), false)?;
                     doc = read;
                 }

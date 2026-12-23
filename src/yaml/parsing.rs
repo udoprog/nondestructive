@@ -179,6 +179,8 @@ pub(crate) struct Parser<'a> {
     handles: Vec<&'a [u8]>,
     /// How many collections the cursor is inside of.
     depth: usize,
+    /// The first line of the input ends in `\r\n`.
+    crlf: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -198,6 +200,9 @@ impl<'a> Parser<'a> {
             n: begin,
             handles: Vec::new(),
             depth: 0,
+            crlf: memchr::memchr(raw::NEWLINE, input)
+                .and_then(|n| input.get(..n))
+                .is_some_and(|line| line.ends_with(b"\r")),
         }
     }
 
@@ -279,6 +284,7 @@ impl<'a> Parser<'a> {
     /// Parse the next document, whose prefix starts at `start`.
     fn document(&mut self, start: usize) -> Result<(Document, DocumentEnd)> {
         self.data.bom = start > 0 && start == self.begin;
+        self.data.crlf = self.crlf;
         let (prefix, explicit) = self.start_of_document(start)?;
 
         let (root, ws) = self.value(&State::new(prefix).with_tabular())?;
@@ -2328,7 +2334,12 @@ impl<'a> Parser<'a> {
             }
 
             self.scratch.extend_from_slice(text);
-            end = self.n;
+            // The line break after the content is not part of it.
+            end = if self.peek1() == raw::NEWLINE {
+                text_start.wrapping_add(text.len())
+            } else {
+                self.n
+            };
             spaced = Some(is_spaced);
             // A final line of only whitespace still ends in a line break.
             breaks = usize::from(

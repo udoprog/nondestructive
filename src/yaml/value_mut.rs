@@ -633,6 +633,7 @@ impl<'a> ValueMut<'a> {
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
+        self.data.clear_rest(self.id);
         self.data.fit_prefix(self.id);
         let value = raw::new_value_block(self.data, self.id, iter, block);
         self.data.replace(self.id, value);
@@ -770,6 +771,8 @@ impl<'a> ValueMut<'a> {
     #[must_use]
     pub fn make_mapping(self) -> MappingMut<'a> {
         if !matches!(self.data.raw(self.id), Raw::Mapping(..)) {
+            self.data.clear_rest(self.id);
+
             let (indent, kind) = if self.data.in_flow(self.id) {
                 self.data.fit_prefix(self.id);
                 let suffix = self.data.insert_str("");
@@ -794,6 +797,7 @@ impl<'a> ValueMut<'a> {
                     items: Vec::new(),
                 },
             );
+            self.data.settle_root(self.id);
         }
 
         MappingMut::new(self.data, self.id)
@@ -867,6 +871,8 @@ impl<'a> ValueMut<'a> {
     #[must_use]
     pub fn make_sequence(self) -> SequenceMut<'a> {
         if !matches!(self.data.raw(self.id), Raw::Sequence(..)) {
+            self.data.clear_rest(self.id);
+
             let (indent, kind) = if self.data.in_flow(self.id) {
                 self.data.fit_prefix(self.id);
                 let suffix = self.data.insert_str("");
@@ -891,6 +897,7 @@ impl<'a> ValueMut<'a> {
                     items: Vec::new(),
                 },
             );
+            self.data.settle_root(self.id);
         }
 
         SequenceMut::new(self.data, self.id)
