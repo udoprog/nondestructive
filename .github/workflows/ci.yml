@@ -52,10 +52,20 @@ jobs:
     - run: cargo test --workspace --all-targets --all-features
     - run: cargo test --workspace --all-targets --all-features
       env:
-        RUSTFLAGS: --cfg nondestructive_write_to_eq
+        RUSTFLAGS: -D warnings --cfg nondestructive_write_to_eq
     - run: cargo test --workspace --doc --all-features
       env:
-        RUSTFLAGS: --cfg nondestructive_write_to_eq
+        RUSTFLAGS: -D warnings --cfg nondestructive_write_to_eq
+
+  format:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        format: [ yaml, toml ]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@stable
+    - run: cargo test --workspace --all-targets --no-default-features --features ${{ matrix.format }}
 
   clippy:
     runs-on: ubuntu-latest
@@ -73,8 +83,8 @@ jobs:
     - uses: dtolnay/rust-toolchain@nightly
     - run: cargo doc --all-features
       env:
-        RUSTFLAGS: --cfg doc_cfg
-        RUSTDOCFLAGS: --cfg doc_cfg
+        RUSTFLAGS: -D warnings --cfg doc_cfg
+        RUSTDOCFLAGS: -D warnings --cfg doc_cfg
 
   rustfmt:
     runs-on: ubuntu-latest
