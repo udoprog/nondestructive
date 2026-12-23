@@ -2698,7 +2698,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse the next key of a block mapping at `indent`, or `None` at end of
-    /// input.
+    /// input. Properties without a key are an error.
     fn next_mapping_key(&mut self, indent: usize) -> Result<Option<Key>> {
         if matches!(self.peek(), [b'?', ws!(EOF)]) {
             return Ok(Some(self.explicit_key(indent)?));
@@ -2726,7 +2726,8 @@ impl<'a> Parser<'a> {
         let start = self.n;
 
         let key = match self.peek() {
-            [EOF, _] => return Ok(None),
+            [EOF, _] if props == start => return Ok(None),
+            [EOF, _] => None,
             [b'[' | b'{', _] => self.block_collection_key(start),
             [b'"', _] => {
                 let string = self.double_quoted()?;
@@ -2744,8 +2745,8 @@ impl<'a> Parser<'a> {
             return Ok(Some(self.implicit_key(props, start, &key)));
         }
 
-        let end = start.wrapping_add(trim_end(self.string(start)).len());
-        Err(Error::new(start..end, ErrorKind::BadMappingSeparator))
+        let end = props.wrapping_add(trim_end(self.string(props)).len());
+        Err(Error::new(props..end, ErrorKind::BadMappingSeparator))
     }
 }
 

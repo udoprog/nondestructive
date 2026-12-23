@@ -15,6 +15,7 @@ mod null;
 mod number;
 mod pretty;
 mod random_edits;
+mod round_trip;
 mod sequence;
 mod serde;
 mod set_string;
