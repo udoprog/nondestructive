@@ -85,9 +85,44 @@
 //!
 //! # Ok::<_, Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! ## Aliases
+//!
+//! An alias such as `*a` is deserialized and serialized as the value it refers
+//! to, which is the one [`Value::resolve_alias`] finds:
+//!
+//! ```
+//! use std::collections::BTreeMap;
+//!
+//! use nondestructive::yaml;
+//! use serde::Deserialize;
+//! use serde::de::IntoDeserializer;
+//!
+//! let doc = yaml::from_slice("a: &ports [80, 443]\nb: *ports\n")?;
+//!
+//! let map = BTreeMap::<&str, Vec<u16>>::deserialize(doc.into_deserializer())?;
+//! assert_eq!(map["b"], [80, 443]);
+//!
+//! let string = serde_yaml::to_string(&doc.as_ref())?;
+//! assert_eq!(string, "a:\n- 80\n- 443\nb:\n- 80\n- 443\n");
+//! # Ok::<_, Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! * An alias to an unknown anchor is an error, unless it is in something which
+//!   is ignored.
+//! * An alias used as a mapping key is the text of the scalar it refers to. If
+//!   it refers to a collection or an unknown anchor, it is the text of the
+//!   alias itself, such as `*a`.
+//! * It is an error if an alias expands to something nested more than 128
+//!   levels deep, or if the aliases together expand to far more than the size
+//!   of the document. This protects against small documents which expand to
+//!   enormous ones.
+//!
+//! [`Value::resolve_alias`]: crate::yaml::Value::resolve_alias
 
 mod de;
 mod error;
+mod node;
 mod number;
 mod ser;
 

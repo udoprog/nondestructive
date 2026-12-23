@@ -1,13 +1,48 @@
 #![cfg(feature = "serde")]
 
+use core::fmt;
+
+use alloc::format;
+use alloc::string::ToString;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use std::collections::{BTreeMap, HashMap};
 use std::string::String;
 
-use anyhow::Result;
-use serde::de::{IgnoredAny, IntoDeserializer};
+use anyhow::{Context, Result};
+use serde::de::{DeserializeOwned, IgnoredAny, IntoDeserializer};
 use serde::Deserialize;
+use serde_yaml::Value;
 
 use crate::yaml;
+
+/// Assert that `source` is read as `expected`, both here and by `serde_yaml`.
+#[track_caller]
+fn assert_reads<T>(source: &str, expected: &T)
+where
+    T: DeserializeOwned + PartialEq + fmt::Debug,
+{
+    let doc = yaml::from_slice(source).expect(source);
+    let value = T::deserialize(doc.into_deserializer()).expect(source);
+    assert_eq!(value, *expected, "{source:?}");
+
+    let value = serde_yaml::from_str::<T>(source).expect(source);
+    assert_eq!(value, *expected, "serde_yaml: {source:?}");
+}
+
+/// The error from reading `source`, which `serde_yaml` must reject as well.
+#[track_caller]
+fn read_error<T>(source: &str) -> String
+where
+    T: DeserializeOwned + fmt::Debug,
+{
+    assert!(serde_yaml::from_str::<T>(source).is_err(), "{source:?}");
+
+    let doc = yaml::from_slice(source).expect(source);
+    let error = T::deserialize(doc.into_deserializer()).expect_err(source);
+    error.to_string()
+}
 
 #[derive(Debug, Deserialize)]
 #[allow(unused)]
@@ -387,5 +422,315 @@ fn serialize_non_numbers_as_strings() -> Result<()> {
         assert_eq!(value["x"].as_str(), Some(text));
     }
 
+    Ok(())
+}
+
+#[test]
+fn aliases() {
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct One {
+        a: u32,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Unit;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Newtype(u32);
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Pair(u32, String);
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct All {
+        a: u32,
+        b: u32,
+        any: Value,
+        some: Option<u32>,
+        none: Option<u32>,
+        unit: Unit,
+        newtype: Newtype,
+        string: String,
+        char: char,
+        bool: bool,
+        float: f64,
+        seq: Vec<u32>,
+        tuple: (u32, u32),
+        pair: Pair,
+        map: BTreeMap<String, u32>,
+        one: One,
+        variant: Color,
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Color {
+        Red,
+    }
+
+    assert_reads(
+        "a: &x 2\nb: *x\n",
+        &BTreeMap::from([("a".to_string(), 2), ("b".into(), 2)]),
+    );
+    // In a field which is not read.
+    assert_reads("a: 1\nb: &x 2\nc: *x\n", &One { a: 1 });
+    assert_reads(
+        "[&x [1, 2], *x, &x [3], *x]",
+        &vec![vec![1, 2], vec![1, 2], vec![3], vec![3]],
+    );
+
+    assert_reads(
+        "a: &n 2\nb: *n\nany: *n\nsome: *n\nnull: &null ~\nnone: *null\nunit: *null\n\
+         newtype: *n\ns: &s x\nstring: *s\nchar: *s\nt: &t true\nbool: *t\nf: &f 1.5\n\
+         float: *f\nl: &l [1, 2]\nseq: *l\ntuple: *l\np: &p [*n, *s]\npair: *p\n\
+         m: &m {a: *n}\nmap: *m\none: *m\nr: &r Red\nvariant: *r\n",
+        &All {
+            a: 2,
+            b: 2,
+            any: 2.into(),
+            some: Some(2),
+            none: None,
+            unit: Unit,
+            newtype: Newtype(2),
+            string: "x".into(),
+            char: 'x',
+            bool: true,
+            float: 1.5,
+            seq: vec![1, 2],
+            tuple: (1, 2),
+            pair: Pair(2, "x".into()),
+            map: BTreeMap::from([("a".into(), 2)]),
+            one: One { a: 2 },
+            variant: Color::Red,
+        },
+    );
+}
+
+#[test]
+fn alias_in_enum() -> Result<()> {
+    let doc = yaml::from_slice(
+        "- &x {Named: &n hi}\n- *x\n- Named: *n\n- Circle: &c {r: 1}\n- Circle: *c\n",
+    )?;
+    assert_eq!(
+        Vec::<Shape>::deserialize(doc.into_deserializer())?,
+        [
+            Shape::Named("hi"),
+            Shape::Named("hi"),
+            Shape::Named("hi"),
+            Shape::Circle { r: 1 },
+            Shape::Circle { r: 1 },
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn aliases_are_what_resolve_alias_finds() -> Result<()> {
+    for source in [
+        // The last anchor wins.
+        "[&a 1, &a 2, *a, &a 3, *a]",
+        // Also when it is inside of another with the same name.
+        "[&a [1, &a 2, *a], *a, 3]",
+        "[&a [&a 1, [&a 2]], *a]",
+        // An anchor is not visible in its own value, nor before it.
+        "[&a 1, &a [*a, &b 2, *b], *b]",
+        "[*a, &a 1]",
+        "&a [*a]",
+        "&k one: &v 1\nb: [*k, *v]\n*v : *k\n",
+    ] {
+        let doc = yaml::from_slice(source)?;
+        let mut stack = vec![doc.as_ref()];
+        let mut aliases = 0;
+
+        while let Some(value) = stack.pop() {
+            match value.into_any() {
+                yaml::Any::Sequence(sequence) => stack.extend(sequence),
+                yaml::Any::Mapping(mapping) => stack.extend(mapping.iter().map(|(_, value)| value)),
+                yaml::Any::Raw(alias) => {
+                    aliases += 1;
+
+                    let target = alias
+                        .resolve_alias()
+                        .and_then(|value| serde_yaml::to_value(value).ok());
+                    assert_eq!(serde_yaml::to_value(alias).ok(), target, "{source:?}");
+                }
+                _ => {}
+            }
+        }
+
+        assert!(aliases > 0, "{source:?}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn serialize_aliases() -> Result<()> {
+    for source in [
+        "a: &x 2\nb: *x\n",
+        "a: &x [1, two, ~]\nb: *x\nc: {d: *x}\n",
+        "&a one: 1\nb: {*a : 2}\n",
+    ] {
+        let doc = yaml::from_slice(source)?;
+        let expected = serde_yaml::from_str::<Value>(source)?;
+        assert_eq!(serde_yaml::to_value(doc.as_ref())?, expected, "{source:?}");
+    }
+
+    let doc = yaml::from_slice("a: &x 2\nb: *x\nc: [*x]\n")?;
+    let root = doc.as_ref().as_mapping().context("missing mapping")?;
+    assert_eq!(serde_yaml::to_string(&root)?, "a: 2\nb: 2\nc:\n- 2\n");
+
+    let sequence = root.get("c").and_then(|v| v.as_sequence());
+    assert_eq!(serde_yaml::to_string(&sequence)?, "- 2\n");
+    Ok(())
+}
+
+#[test]
+fn unknown_alias() -> Result<()> {
+    const ERROR: &str = "alias `*x` refers to an unknown anchor";
+
+    // An anchor is not in scope before it, nor in its own value.
+    for source in ["[*x]", "[*x, &x 1]", "&x [*x]"] {
+        let doc = yaml::from_slice(source)?;
+
+        let error = Vec::<u32>::deserialize(doc.into_deserializer()).unwrap_err();
+        assert_eq!(error.to_string(), ERROR, "{source:?}");
+
+        let error = serde_yaml::to_string(&doc.as_ref()).unwrap_err();
+        assert_eq!(error.to_string(), ERROR, "{source:?}");
+
+        IgnoredAny::deserialize(doc.into_deserializer())?;
+    }
+
+    Ok(())
+}
+
+#[test]
+fn alias_keys() -> Result<()> {
+    assert_reads(
+        "a: &x one\n*x : two\n",
+        &BTreeMap::from([
+            ("a".to_string(), "one".to_string()),
+            ("one".into(), "two".into()),
+        ]),
+    );
+    assert_reads(
+        "- &x 5\n- &y true\n- {*x : 1}\n- {*y : 2}\n",
+        &(
+            5,
+            true,
+            BTreeMap::from([(5, 1)]),
+            BTreeMap::from([(true, 2)]),
+        ),
+    );
+
+    // In a flow mapping, also as a pair and with an anchor which is reused.
+    assert_reads(
+        "[&y d, [*y : 3], &x a, {*x : 1, b: &x c, *x : 2}]",
+        &(
+            "d".to_string(),
+            vec![BTreeMap::from([("d".to_string(), 3)])],
+            "a".to_string(),
+            BTreeMap::from([
+                ("a".to_string(), Value::from(1)),
+                ("b".into(), "c".into()),
+                ("c".into(), 2.into()),
+            ]),
+        ),
+    );
+
+    // Not an alias.
+    assert_reads(
+        "- &x a\n- {'*x': 1}\n- \"*x\": 2\n",
+        &(
+            "a".to_string(),
+            BTreeMap::from([("*x".to_string(), 1)]),
+            BTreeMap::from([("*x".to_string(), 2)]),
+        ),
+    );
+
+    // Neither of these refers to a scalar.
+    let doc = yaml::from_slice("[&x [1], {*x : 1, *y : 2}]")?;
+    let (_, map) = <(IgnoredAny, BTreeMap<&str, u32>)>::deserialize(doc.into_deserializer())?;
+    assert_eq!(map, BTreeMap::from([("*x", 1), ("*y", 2)]));
+    Ok(())
+}
+
+/// A document where each level refers to the one before it `width` times.
+fn nested_aliases(levels: usize, width: usize) -> String {
+    let mut lines = vec![String::from("a0: &a0 [x]\n")];
+
+    for n in 1..levels {
+        let items = vec![format!("*a{}", n - 1); width].join(", ");
+        lines.push(format!("a{n}: &a{n} [{items}]\n"));
+    }
+
+    lines.concat()
+}
+
+#[test]
+fn alias_expansion_depth() -> Result<()> {
+    // The mapping is a level of its own.
+    let source = nested_aliases(127, 1);
+    let doc = yaml::from_slice(&source)?;
+    let value = Value::deserialize(doc.into_deserializer())?;
+    assert_eq!(value, serde_yaml::from_str::<Value>(&source)?);
+    assert_eq!(value, serde_yaml::to_value(doc.as_ref())?);
+
+    let source = nested_aliases(128, 1);
+    assert_eq!(
+        read_error::<Value>(&source),
+        "alias expands to more than 128 nested levels"
+    );
+
+    let doc = yaml::from_slice(&source)?;
+    let error = serde_yaml::to_value(doc.as_ref()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "alias expands to more than 128 nested levels"
+    );
+    Ok(())
+}
+
+#[test]
+fn alias_expansion_size() -> Result<()> {
+    const ERROR: &str = "aliases expand to too much data";
+
+    let source = nested_aliases(30, 9);
+    assert_eq!(read_error::<Value>(&source), ERROR);
+
+    let doc = yaml::from_slice(&source)?;
+    let error = serde_yaml::to_value(doc.as_ref()).unwrap_err();
+    assert_eq!(error.to_string(), ERROR);
+
+    // Few values, but a lot of text.
+    let source = format!(
+        "a: &a {}\nb: &b [{}]\nc: [{}]\n",
+        "x".repeat(100_000),
+        ["*a"; 100].join(", "),
+        ["*b"; 100].join(", ")
+    );
+    let doc = yaml::from_slice(&source)?;
+    let error = BTreeMap::<&str, Value>::deserialize(doc.into_deserializer());
+    assert_eq!(error.unwrap_err().to_string(), ERROR);
+
+    // Aliases used as keys, in mappings which are not themselves aliased.
+    for entry in ["- {*a : 1}\n", "- *a : 1\n"] {
+        let source = format!("- &a {}\n{}", "x".repeat(100_000), entry.repeat(2_000));
+        let doc = yaml::from_slice(&source)?;
+
+        let error = Value::deserialize(doc.as_ref().into_deserializer()).unwrap_err();
+        assert_eq!(error.to_string(), ERROR, "{entry:?}");
+
+        let error = serde_yaml::to_value(doc.as_ref()).unwrap_err();
+        assert_eq!(error.to_string(), ERROR, "{entry:?}");
+    }
+
+    // A value which is used a lot is fine.
+    let items = ["x"; 500].join(", ");
+    let uses = ["*a"; 500].join(", ");
+    assert_reads(
+        &format!("[&a [{items}], {uses}]"),
+        &vec![vec!["x".to_string(); 500]; 501],
+    );
     Ok(())
 }

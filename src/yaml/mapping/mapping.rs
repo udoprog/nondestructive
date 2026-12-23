@@ -86,7 +86,7 @@ use crate::yaml::Value;
 /// ```
 #[derive(Clone, Copy)]
 pub struct Mapping<'a> {
-    data: &'a Data,
+    pub(crate) data: &'a Data,
     pub(crate) id: Id,
 }
 

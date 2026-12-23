@@ -116,7 +116,7 @@ use crate::yaml::Value;
 /// ```
 #[derive(Clone, Copy)]
 pub struct Sequence<'a> {
-    data: &'a Data,
+    pub(crate) data: &'a Data,
     pub(crate) id: Id,
 }
 

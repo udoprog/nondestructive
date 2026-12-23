@@ -6,9 +6,17 @@ use serde::de::{
 use serde::Deserializer;
 
 use crate::yaml::raw;
+use crate::yaml::serde::node::{AliasError, Node, State};
 use crate::yaml::serde::number::Number;
 use crate::yaml::serde::Error;
 use crate::yaml::{mapping, sequence, Document, Mapping, Sequence, Value};
+
+impl From<AliasError<'_>> for Error {
+    #[inline]
+    fn from(error: AliasError<'_>) -> Self {
+        Error::custom(error)
+    }
+}
 
 impl<'de, 'a: 'de> IntoDeserializer<'de, Error> for &'a Document {
     type Deserializer = Value<'de>;
@@ -28,10 +36,97 @@ impl<'de, 'a: 'de> IntoDeserializer<'de, Error> for Value<'a> {
     }
 }
 
+macro_rules! forward_to_node {
+    ($($method:ident($($arg:ident: $ty:ty),*);)*) => {
+        $(
+            #[inline]
+            fn $method<V>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, Self::Error>
+            where
+                V: Visitor<'de>,
+            {
+                State::new(self).root().$method($($arg,)* visitor)
+            }
+        )*
+    };
+}
+
 /// [`Deserializer`] implementation for [`Value`].
 ///
 /// This allows a [`Value`] to be deserialized from any compatible type.
 impl<'de> Deserializer<'de> for Value<'de> {
+    type Error = Error;
+
+    forward_to_node! {
+        deserialize_any();
+        deserialize_bool();
+        deserialize_i8();
+        deserialize_i16();
+        deserialize_i32();
+        deserialize_i64();
+        deserialize_i128();
+        deserialize_u8();
+        deserialize_u16();
+        deserialize_u32();
+        deserialize_u64();
+        deserialize_u128();
+        deserialize_f32();
+        deserialize_f64();
+        deserialize_char();
+        deserialize_str();
+        deserialize_string();
+        deserialize_bytes();
+        deserialize_byte_buf();
+        deserialize_option();
+        deserialize_unit();
+        deserialize_unit_struct(name: &'static str);
+        deserialize_newtype_struct(name: &'static str);
+        deserialize_seq();
+        deserialize_tuple(len: usize);
+        deserialize_tuple_struct(name: &'static str, len: usize);
+        deserialize_map();
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]);
+        deserialize_enum(name: &'static str, variants: &'static [&'static str]);
+        deserialize_identifier();
+        deserialize_ignored_any();
+    }
+}
+
+impl<'de> Node<'de, '_> {
+    fn visit_mapping<V>(self, mapping: Mapping<'de>, visitor: V) -> Result<V::Value, Error>
+    where
+        V: Visitor<'de>,
+    {
+        visitor.visit_map(MappingIter::new(self.enter()?, mapping.into_iter()))
+    }
+
+    fn visit_sequence<V>(self, sequence: Sequence<'de>, visitor: V) -> Result<V::Value, Error>
+    where
+        V: Visitor<'de>,
+    {
+        visitor.visit_seq(SequenceIter::new(self.enter()?, sequence.into_iter()))
+    }
+}
+
+macro_rules! deserialize_scalar {
+    ($($method:ident, $as:ident, $visit:ident;)*) => {
+        $(
+            #[inline]
+            fn $method<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+            where
+                V: Visitor<'de>,
+            {
+                let this = self.resolve()?;
+
+                match this.value.$as() {
+                    Some(value) => visitor.$visit(value),
+                    None => this.deserialize_any(visitor),
+                }
+            }
+        )*
+    };
+}
+
+impl<'de> Deserializer<'de> for Node<'de, '_> {
     type Error = Error;
 
     #[inline]
@@ -39,10 +134,13 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match self.data.raw(self.id) {
+        let this = self.resolve()?;
+        let value = this.value;
+
+        match value.data.raw(value.id) {
             raw::Raw::Null(..) => visitor.visit_none(),
             raw::Raw::Boolean(bool) => visitor.visit_bool(bool.value),
-            raw::Raw::Number(raw) => match Number::parse(&self, raw.hint) {
+            raw::Raw::Number(raw) => match Number::parse(&value, raw.hint) {
                 Some(Number::F32(value)) => visitor.visit_f32(value),
                 Some(Number::F64(value)) => visitor.visit_f64(value),
                 Some(Number::U8(value)) => visitor.visit_u8(value),
@@ -56,7 +154,7 @@ impl<'de> Deserializer<'de> for Value<'de> {
                 Some(Number::I64(value)) => visitor.visit_i64(value),
                 Some(Number::I128(value)) => visitor.visit_i128(value),
                 None => {
-                    let string = self.data.str(raw.string);
+                    let string = value.data.str(raw.string);
 
                     if let Ok(string) = string.to_str() {
                         visitor.visit_borrowed_str(string)
@@ -66,7 +164,7 @@ impl<'de> Deserializer<'de> for Value<'de> {
                 }
             },
             raw::Raw::String(raw) => {
-                let string = self.data.str(raw.id);
+                let string = value.data.str(raw.id);
 
                 if let Ok(string) = string.to_str() {
                     visitor.visit_borrowed_str(string)
@@ -74,212 +172,35 @@ impl<'de> Deserializer<'de> for Value<'de> {
                     visitor.visit_borrowed_bytes(string)
                 }
             }
-            raw::Raw::Mapping(..) => visitor.visit_map(MappingIter::new(
-                Mapping::new(self.data, self.id).into_iter(),
-            )),
-            raw::Raw::Sequence(..) => visitor.visit_seq(SequenceIter::new(
-                Sequence::new(self.data, self.id).into_iter(),
-            )),
+            raw::Raw::Mapping(..) => {
+                this.visit_mapping(Mapping::new(value.data, value.id), visitor)
+            }
+            raw::Raw::Sequence(..) => {
+                this.visit_sequence(Sequence::new(value.data, value.id), visitor)
+            }
             _ => Err(Self::Error::custom("cannot deserialize items")),
         }
     }
 
-    #[inline]
-    fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_bool() {
-            Some(value) => visitor.visit_bool(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_i8<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_i8() {
-            Some(value) => visitor.visit_i8(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_i16<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_i16() {
-            Some(value) => visitor.visit_i16(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_i32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_i32() {
-            Some(value) => visitor.visit_i32(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_i64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_i64() {
-            Some(value) => visitor.visit_i64(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_i128<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_i128() {
-            Some(value) => visitor.visit_i128(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_u8<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_u8() {
-            Some(value) => visitor.visit_u8(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_u16<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_u16() {
-            Some(value) => visitor.visit_u16(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_u32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_u32() {
-            Some(value) => visitor.visit_u32(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_u64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_u64() {
-            Some(value) => visitor.visit_u64(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_u128<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_u128() {
-            Some(value) => visitor.visit_u128(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_f32<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_f32() {
-            Some(value) => visitor.visit_f32(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_f64<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_f64() {
-            Some(value) => visitor.visit_f64(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_char<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_str() {
-            Some(value) => visitor.visit_borrowed_str(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_str<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_str() {
-            Some(value) => visitor.visit_borrowed_str(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_string<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_str() {
-            Some(value) => visitor.visit_borrowed_str(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_bytes<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_bstr() {
-            Some(value) => visitor.visit_borrowed_bytes(value),
-            None => self.deserialize_any(visitor),
-        }
-    }
-
-    #[inline]
-    fn deserialize_byte_buf<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: Visitor<'de>,
-    {
-        match self.as_bstr() {
-            Some(value) => visitor.visit_borrowed_bytes(value),
-            None => self.deserialize_any(visitor),
-        }
+    deserialize_scalar! {
+        deserialize_bool, as_bool, visit_bool;
+        deserialize_i8, as_i8, visit_i8;
+        deserialize_i16, as_i16, visit_i16;
+        deserialize_i32, as_i32, visit_i32;
+        deserialize_i64, as_i64, visit_i64;
+        deserialize_i128, as_i128, visit_i128;
+        deserialize_u8, as_u8, visit_u8;
+        deserialize_u16, as_u16, visit_u16;
+        deserialize_u32, as_u32, visit_u32;
+        deserialize_u64, as_u64, visit_u64;
+        deserialize_u128, as_u128, visit_u128;
+        deserialize_f32, as_f32, visit_f32;
+        deserialize_f64, as_f64, visit_f64;
+        deserialize_char, as_str, visit_borrowed_str;
+        deserialize_str, as_str, visit_borrowed_str;
+        deserialize_string, as_str, visit_borrowed_str;
+        deserialize_bytes, as_bstr, visit_borrowed_bytes;
+        deserialize_byte_buf, as_bstr, visit_borrowed_bytes;
     }
 
     #[inline]
@@ -287,9 +208,12 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match self.data.raw(self.id) {
-            raw::Raw::Null(..) => visitor.visit_none(),
-            _ => visitor.visit_some(self),
+        let this = self.resolve()?;
+
+        if this.value.is_null() {
+            visitor.visit_none()
+        } else {
+            visitor.visit_some(this)
         }
     }
 
@@ -298,9 +222,12 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match self.data.raw(self.id) {
-            raw::Raw::Null(..) => visitor.visit_unit(),
-            _ => self.deserialize_any(visitor),
+        let this = self.resolve()?;
+
+        if this.value.is_null() {
+            visitor.visit_unit()
+        } else {
+            this.deserialize_any(visitor)
         }
     }
 
@@ -333,9 +260,11 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match self.as_sequence() {
-            Some(value) => visitor.visit_seq(SequenceIter::new(value.into_iter())),
-            None => self.deserialize_any(visitor),
+        let this = self.resolve()?;
+
+        match this.value.as_sequence() {
+            Some(sequence) => this.visit_sequence(sequence, visitor),
+            None => this.deserialize_any(visitor),
         }
     }
 
@@ -344,10 +273,7 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match self.as_sequence() {
-            Some(value) => visitor.visit_seq(SequenceIter::new(value.into_iter())),
-            None => self.deserialize_any(visitor),
-        }
+        self.deserialize_seq(visitor)
     }
 
     #[inline]
@@ -360,7 +286,7 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        self.deserialize_any(visitor)
+        self.deserialize_seq(visitor)
     }
 
     #[inline]
@@ -368,9 +294,11 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match self.as_mapping() {
-            Some(value) => visitor.visit_map(MappingIter::new(value.into_iter())),
-            None => self.deserialize_any(visitor),
+        let this = self.resolve()?;
+
+        match this.value.as_mapping() {
+            Some(mapping) => this.visit_mapping(mapping, visitor),
+            None => this.deserialize_any(visitor),
         }
     }
 
@@ -397,25 +325,30 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        match self.data.raw(self.id) {
+        let this = self.resolve()?;
+        let value = this.value;
+
+        match value.data.raw(value.id) {
             raw::Raw::String(raw) => visitor.visit_enum(UnitVariant {
-                string: self.data.str(raw.id),
+                string: value.data.str(raw.id),
             }),
             raw::Raw::Mapping(..) => {
-                let mut iter = Mapping::new(self.data, self.id).into_iter();
+                let node = this.enter()?;
+                let mapping = Mapping::new(value.data, value.id);
+                let mut iter = mapping.iter();
 
                 match (iter.next(), iter.next()) {
                     (Some((variant, value)), None) => visitor.visit_enum(VariantValue {
-                        variant: KeyDeserializer::new(variant),
-                        value,
+                        variant: KeyDeserializer::new(node.key(variant, value)?),
+                        value: node.child(value)?,
                     }),
                     _ => Err(Error::invalid_length(
-                        Mapping::new(self.data, self.id).len(),
+                        mapping.len(),
                         &"a mapping with a single entry",
                     )),
                 }
             }
-            _ => self.deserialize_any(visitor),
+            _ => this.deserialize_any(visitor),
         }
     }
 
@@ -432,7 +365,7 @@ impl<'de> Deserializer<'de> for Value<'de> {
     where
         V: Visitor<'de>,
     {
-        self.deserialize_any(visitor)
+        visitor.visit_unit()
     }
 }
 
@@ -629,14 +562,14 @@ impl<'de> VariantAccess<'de> for UnitVariant<'de> {
 }
 
 /// Enum given as a single-entry mapping from variant name to its content.
-struct VariantValue<'de> {
+struct VariantValue<'de, 's> {
     variant: KeyDeserializer<'de>,
-    value: Value<'de>,
+    value: Node<'de, 's>,
 }
 
-impl<'de> EnumAccess<'de> for VariantValue<'de> {
+impl<'de, 's> EnumAccess<'de> for VariantValue<'de, 's> {
     type Error = Error;
-    type Variant = Value<'de>;
+    type Variant = Node<'de, 's>;
 
     #[inline]
     fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
@@ -648,7 +581,7 @@ impl<'de> EnumAccess<'de> for VariantValue<'de> {
     }
 }
 
-impl<'de> VariantAccess<'de> for Value<'de> {
+impl<'de> VariantAccess<'de> for Node<'de, '_> {
     type Error = Error;
 
     #[inline]
@@ -685,19 +618,61 @@ impl<'de> VariantAccess<'de> for Value<'de> {
     }
 }
 
-struct MappingIter<'de> {
+impl<'de> VariantAccess<'de> for Value<'de> {
+    type Error = Error;
+
+    #[inline]
+    fn unit_variant(self) -> Result<(), Self::Error> {
+        State::new(self).root().unit_variant()
+    }
+
+    #[inline]
+    fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, Self::Error>
+    where
+        T: de::DeserializeSeed<'de>,
+    {
+        State::new(self).root().newtype_variant_seed(seed)
+    }
+
+    #[inline]
+    fn tuple_variant<V>(self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        State::new(self).root().tuple_variant(len, visitor)
+    }
+
+    #[inline]
+    fn struct_variant<V>(
+        self,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error>
+    where
+        V: Visitor<'de>,
+    {
+        State::new(self).root().struct_variant(fields, visitor)
+    }
+}
+
+struct MappingIter<'de, 's> {
+    node: Node<'de, 's>,
     iter: mapping::Iter<'de>,
     value: Option<Value<'de>>,
 }
 
-impl<'de> MappingIter<'de> {
+impl<'de, 's> MappingIter<'de, 's> {
     #[inline]
-    fn new(iter: mapping::Iter<'de>) -> Self {
-        Self { iter, value: None }
+    fn new(node: Node<'de, 's>, iter: mapping::Iter<'de>) -> Self {
+        Self {
+            node,
+            iter,
+            value: None,
+        }
     }
 }
 
-impl<'de> MapAccess<'de> for MappingIter<'de> {
+impl<'de> MapAccess<'de> for MappingIter<'de, '_> {
     type Error = Error;
 
     #[inline]
@@ -710,7 +685,8 @@ impl<'de> MapAccess<'de> for MappingIter<'de> {
         };
 
         self.value = Some(value);
-        Ok(Some(seed.deserialize(KeyDeserializer::new(key))?))
+        let key = KeyDeserializer::new(self.node.key(key, value)?);
+        Ok(Some(seed.deserialize(key)?))
     }
 
     #[inline]
@@ -722,22 +698,23 @@ impl<'de> MapAccess<'de> for MappingIter<'de> {
             return Err(Error::custom("missing value"));
         };
 
-        seed.deserialize(value)
+        seed.deserialize(self.node.child(value)?)
     }
 }
 
-struct SequenceIter<'a> {
-    iter: sequence::Iter<'a>,
+struct SequenceIter<'de, 's> {
+    node: Node<'de, 's>,
+    iter: sequence::Iter<'de>,
 }
 
-impl<'de> SequenceIter<'de> {
+impl<'de, 's> SequenceIter<'de, 's> {
     #[inline]
-    fn new(iter: sequence::Iter<'de>) -> Self {
-        Self { iter }
+    fn new(node: Node<'de, 's>, iter: sequence::Iter<'de>) -> Self {
+        Self { node, iter }
     }
 }
 
-impl<'de> SeqAccess<'de> for SequenceIter<'de> {
+impl<'de> SeqAccess<'de> for SequenceIter<'de, '_> {
     type Error = Error;
 
     #[inline]
@@ -749,6 +726,6 @@ impl<'de> SeqAccess<'de> for SequenceIter<'de> {
             return Ok(None);
         };
 
-        Ok(Some(seed.deserialize(value)?))
+        Ok(Some(seed.deserialize(self.node.child(value)?)?))
     }
 }
