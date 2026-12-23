@@ -778,6 +778,70 @@ fn insert_at_existing_key() {
 }
 
 #[test]
+fn insert_before_first_item() {
+    #[track_caller]
+    fn insert(input: &str, expected: &str) {
+        for nl in ["\n", "\r\n"] {
+            edit_ordered(
+                &input.replace('\n', nl),
+                |doc| root(doc).insert_i64_at(0, "k", 1),
+                &expected.replace('\n', nl),
+            );
+        }
+    }
+
+    // Comments which a blank line sets apart stay at the top.
+    insert(
+        "# License\n\n[a]\nx = 1\n",
+        "# License\n\nk = 1\n\n[a]\nx = 1\n",
+    );
+    insert("# License\n\nb = 1\n", "# License\n\nk = 1\nb = 1\n");
+    insert(
+        "# License\n\n# About a.\n[a]\n",
+        "# License\n\nk = 1\n\n# About a.\n[a]\n",
+    );
+    insert(
+        "# License\n\n\n  # About b.\n  b = 1\n",
+        "# License\n\n\n  k = 1\n  # About b.\n  b = 1\n",
+    );
+    insert("# About a.\n[a]\n", "k = 1\n\n# About a.\n[a]\n");
+    insert("\nb = 1\n", "\nk = 1\nb = 1\n");
+
+    // So does a header.
+    edit(
+        "# License\n\n[b]\n",
+        |doc| {
+            root(doc).insert_table_at(0, "a");
+        },
+        "# License\n\n[a]\n\n[b]\n",
+    );
+}
+
+#[test]
+fn remove_first_item() {
+    #[track_caller]
+    fn remove(input: &str, expected: &str) {
+        for nl in ["\n", "\r\n"] {
+            let input = &input.replace('\n', nl);
+            let expected = &expected.replace('\n', nl);
+
+            edit(input, |doc| assert!(root(doc).remove("a")), expected);
+            edit(
+                input,
+                |doc| assert!(root(doc).take_entry("a").is_some()),
+                expected,
+            );
+        }
+    }
+
+    remove("  a = 1\n  b = 2\n", "  b = 2\n");
+    remove("  a = 1 # a\n\n  # b\n  b = 2\n", "  # b\n  b = 2\n");
+    remove("# License\n\n  a = 1\n  b = 2\n", "# License\n\n  b = 2\n");
+    remove("\n  a.b = 1\n  a.c = 1\n\tb = 2\n", "\n\tb = 2\n");
+    remove("  a = 1\n", "");
+}
+
+#[test]
 fn insert_table_at() {
     edit_ordered(
         "a = 1\n\n[x]\nk = 1\n\n[x.sub]\nq = 1\n\n[z]\n",

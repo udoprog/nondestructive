@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 
 use crate::toml::body::{above, attached, trim_blank_lines};
 use crate::toml::data::{Data, Id, Item, Raw, TableKind};
-use crate::toml::edit::{after_line, format_path, segment_spans, split_line};
+use crate::toml::edit::{after_line, format_path, segment_spans, split_line, whole_lines};
 use crate::toml::parsing::Parser;
 use crate::toml::{Error, ErrorKind};
 
@@ -316,7 +316,9 @@ impl Data {
                 None => &mut self.suffix,
             };
 
-            if let (Some(rest), Some(kept)) = (next.strip_prefix(&*prefix), prefix.get(..keep)) {
+            if let (Some(rest), Some(kept)) =
+                (next.strip_prefix(whole_lines(&prefix)), prefix.get(..keep))
+            {
                 let mut out = String::from(kept);
                 out.push_str(rest);
                 *next = out.into();

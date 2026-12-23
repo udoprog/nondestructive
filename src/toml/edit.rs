@@ -362,6 +362,12 @@ fn indent(prefix: &str) -> &str {
     prefix.rsplit_once('\n').map_or("", |(_, lead)| lead)
 }
 
+/// The trivia before an item without the indentation of its own line.
+pub(crate) fn whole_lines(prefix: &str) -> &str {
+    let end = prefix.rfind('\n').map_or(0, |n| n.saturating_add(1));
+    prefix.get(..end).unwrap_or_default()
+}
+
 /// Test if a key segment can be written bare.
 pub(crate) fn is_bare(segment: &str) -> bool {
     !segment.is_empty()
@@ -1057,18 +1063,23 @@ impl Data {
         let at = at.min(self.items.len());
 
         if at == 0 {
-            *item.prefix_mut() = Box::default();
-
             if let Some(next) = self.items.first_mut() {
-                let mut prefix = String::from(nl);
+                let mut after = String::from(nl);
 
                 if matches!(next, Item::Table { .. }) {
-                    prefix.push_str(nl);
+                    after.push_str(nl);
                 }
 
+                // Comments set apart from the first item stay at the top.
                 let next = next.prefix_mut();
-                prefix.push_str(next);
-                *next = prefix.into();
+                let keep = above(next);
+
+                let mut before = String::from(next.get(..keep).unwrap_or_default());
+                before.push_str(indent);
+                after.push_str(next.get(keep..).unwrap_or_default());
+
+                *item.prefix_mut() = before.into();
+                *next = after.into();
             } else {
                 // Trivia of a document without items stays before the
                 // new line; a trailing blank partial line is dropped.
@@ -1116,7 +1127,7 @@ impl Data {
     }
 
     /// Remove the top-level item at `at` with its line, the trivia before it
-    /// and its trailing comment.
+    /// and its trailing comment. The comments before the first item stay.
     fn remove_item(&mut self, at: usize) {
         if at >= self.items.len() {
             return;
@@ -1133,8 +1144,8 @@ impl Data {
         let mut prefix = String::new();
 
         if at == 0 {
-            prefix.push_str(&removed);
-            prefix.push_str(after_line(next).trim_start_matches(['\r', '\n']));
+            prefix.push_str(whole_lines(&removed));
+            prefix.push_str(trim_blank_lines(after_line(next)));
         } else {
             prefix.push_str(split_line(&removed).0);
             prefix.push_str(split_line(next).1);
