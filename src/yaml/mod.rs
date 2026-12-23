@@ -140,6 +140,8 @@ mod prefix;
 
 mod raw;
 
+mod sink;
+
 mod value;
 pub use self::value::{Block, Chomp, Null, Separator, StringKind, Value};
 

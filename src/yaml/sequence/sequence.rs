@@ -2,6 +2,7 @@ use core::fmt;
 
 use crate::yaml::data::{Data, Id};
 use crate::yaml::sequence::Iter;
+use crate::yaml::sink::FmtSink;
 use crate::yaml::Value;
 
 /// Accessor for a sequence.
@@ -346,7 +347,9 @@ impl<'a> Sequence<'a> {
 impl fmt::Display for Sequence<'_> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.data.sequence(self.id).display(self.data, f, None)
+        self.data
+            .raw(self.id)
+            .write(self.data, &mut FmtSink(f), None)
     }
 }
 

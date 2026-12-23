@@ -4,6 +4,7 @@ use bstr::BStr;
 
 use crate::yaml::data::{Data, Id};
 use crate::yaml::mapping::{Entries, Iter};
+use crate::yaml::sink::FmtSink;
 use crate::yaml::Value;
 
 /// Accessor for a mapping.
@@ -308,7 +309,9 @@ impl<'a> Mapping<'a> {
 impl fmt::Display for Mapping<'_> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.data.mapping(self.id).display(self.data, f, None)
+        self.data
+            .raw(self.id)
+            .write(self.data, &mut FmtSink(f), None)
     }
 }
 

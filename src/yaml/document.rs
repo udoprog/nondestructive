@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::raw::{Null, Raw, NEWLINE};
+use crate::yaml::sink::{FmtSink, IoSink, Sink};
 use crate::yaml::{Format, Pretty, Value, ValueMut};
 
 /// A whitespace preserving YAML document.
@@ -301,16 +302,11 @@ impl Document {
     /// );
     /// # Ok::<_, anyhow::Error>(())
     /// ```
-    pub fn write_to<O>(&self, mut output: O) -> io::Result<()>
+    pub fn write_to<O>(&self, output: O) -> io::Result<()>
     where
         O: io::Write,
     {
-        output.write_all(self.data.prefix(self.root))?;
-        self.data
-            .raw(self.root)
-            .write_to(&self.data, &mut output, None)?;
-        output.write_all(self.data.suffix())?;
-        Ok(())
+        self.write(&mut IoSink(output))
     }
 
     /// Pretty print the document with the given `format`.
@@ -368,14 +364,13 @@ impl Document {
         Pretty::document(self, format).write_to(output)
     }
 
-    // Display helper for document.
-    fn display(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        use core::fmt::Display;
-
-        self.data.prefix(self.root).fmt(f)?;
-        self.data.raw(self.root).display(&self.data, f, None)?;
-        self.data.suffix().fmt(f)?;
-        Ok(())
+    fn write<S>(&self, sink: &mut S) -> Result<(), S::Error>
+    where
+        S: Sink,
+    {
+        sink.write(self.data.prefix(self.root))?;
+        self.data.raw(self.root).write(&self.data, sink, None)?;
+        sink.write(self.data.suffix())
     }
 }
 
@@ -396,7 +391,7 @@ impl fmt::Display for Document {
             impl fmt::Display for Inner<'_> {
                 #[inline]
                 fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    self.0.display(f)
+                    self.0.write(&mut FmtSink(f))
                 }
             }
 
@@ -416,7 +411,7 @@ impl fmt::Display for Document {
             return string.fmt(f);
         }
 
-        self.display(f)
+        self.write(&mut FmtSink(f))
     }
 }
 

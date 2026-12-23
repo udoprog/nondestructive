@@ -800,11 +800,11 @@ impl<'a> Parser<'a> {
                 prefix: props.prefix,
                 ..*s
             };
-            return self.mapping_or_nul(&s, props.start, Some(key));
+            return self.mapping(&s, props.start, Some(key));
         }
 
         let key = self.implicit_key(None, start, key);
-        self.mapping_or_nul(s, start, Some(key))
+        self.mapping(s, start, Some(key))
     }
 
     /// Parse an explicit block key at its `?` indicator, for a mapping at
@@ -1603,10 +1603,9 @@ impl<'a> Parser<'a> {
         Ok((mapping_id, previous_ws))
     }
 
-    /// Parse a raw mapping.
-    ///
-    /// If the indentation level is same as the parent, process this as a nul.
-    fn mapping_or_nul(
+    /// Parse a block mapping whose first key starts at `start`, with the
+    /// cursor after `key`, or at its `?` indicator without one.
+    fn mapping(
         &mut self,
         s: &State,
         mut start: usize,
@@ -1618,16 +1617,6 @@ impl<'a> Parser<'a> {
         let mut items = Vec::new();
         let mut previous_ws = None;
         let indent = self.indent_from(start);
-
-        // Finding a mapping on a smaller indentation level than the parent
-        // indentation means that we've encountered a nul value and need to rewind parsing.
-        if matches!(s.parent_indent, Some(i) if i >= indent) {
-            self.n = start;
-            let separator = self.data.insert_str(" ");
-            self.data
-                .replace_with(mapping_id, separator, Raw::Null(raw::Null::Empty));
-            return Ok((mapping_id, Some(s.prefix)));
-        }
 
         self.enter_at_key(start)?;
 
@@ -2452,7 +2441,7 @@ impl<'a> Parser<'a> {
             [b'?', ws!(EOF)] if !s.inline => {
                 let start = self.n;
                 self.check_block_start(s, start)?;
-                return self.mapping_or_nul(s, start, None);
+                return self.mapping(s, start, None);
             }
             [b'"', _] => {
                 let start = self.n;

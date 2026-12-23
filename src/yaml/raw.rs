@@ -1,16 +1,13 @@
-use core::fmt::{self, Write};
-
 use alloc::vec::Vec;
 
-use std::io;
-
-use bstr::{BStr, ByteSlice};
+use bstr::ByteSlice;
 #[cfg(feature = "serde-edits")]
 use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::prefix;
 use crate::yaml::serde_hint::RawNumberHint;
+use crate::yaml::sink::Sink;
 use crate::yaml::{Block, Chomp, StringKind};
 
 /// Newline character used in YAML.
@@ -401,130 +398,50 @@ pub(crate) enum Raw {
     Alias(Alias),
 }
 
-fn write_prefix<O>(data: &Data, o: &mut O, prefix: Option<Id>) -> io::Result<()>
-where
-    O: ?Sized + io::Write,
-{
-    if let Some(id) = prefix {
-        o.write_all(data.prefix(id))?;
-    }
-
-    Ok(())
-}
-
-/// What is written of the prefix of an empty block collection, which has no
-/// text of its own: node properties and comments, but no trailing whitespace.
-fn empty_prefix(data: &Data, prefix: Option<Id>) -> &BStr {
-    let prefix = prefix.map_or(&[][..], |id| data.prefix(id).as_bytes());
-    BStr::new(prefix::split(prefix).0)
-}
-
 impl Raw {
-    pub(crate) fn display(
+    /// Write the value, after the prefix of `prefix` if there is one.
+    pub(crate) fn write<S>(
         &self,
         data: &Data,
-        f: &mut fmt::Formatter<'_>,
+        o: &mut S,
         prefix: Option<Id>,
-    ) -> fmt::Result {
-        match self {
-            Raw::Null(raw) => {
-                raw.display(data, f, prefix)?;
-            }
-            Raw::Boolean(raw) => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                raw.display(data, f)?;
-            }
-            Raw::Number(raw) => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                raw.display(data, f)?;
-            }
-            Raw::String(raw) => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                raw.display(data, f)?;
-            }
-            Raw::Mapping(raw) => {
-                raw.display(data, f, prefix)?;
-            }
-            Raw::MappingItem(raw) => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                raw.display(data, f, None)?;
-            }
-            Raw::Sequence(raw) => {
-                raw.display(data, f, prefix)?;
-            }
-            Raw::SequenceItem(raw) => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                raw.display(data, f)?;
-            }
-            Raw::Alias(raw) => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                write!(f, "*{}", data.str(raw.name))?;
-            }
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn write_to<O>(&self, data: &Data, o: &mut O, prefix: Option<Id>) -> io::Result<()>
+    ) -> Result<(), S::Error>
     where
-        O: ?Sized + io::Write,
+        S: ?Sized + Sink,
     {
-        match self {
-            Raw::Null(raw) => {
-                raw.write_to(data, o, prefix)?;
-            }
-            Raw::Mapping(raw) => {
-                raw.write_to(data, o, prefix)?;
-            }
-            Raw::Sequence(raw) => {
-                raw.write_to(data, o, prefix)?;
-            }
-            Raw::Boolean(raw) => {
-                write_prefix(data, o, prefix)?;
-                raw.write_to(data, o)?;
-            }
-            Raw::Number(raw) => {
-                write_prefix(data, o, prefix)?;
-                raw.write_to(data, o)?;
-            }
-            Raw::String(raw) => {
-                write_prefix(data, o, prefix)?;
-                raw.write_to(data, o)?;
-            }
-            Raw::MappingItem(raw) => {
-                write_prefix(data, o, prefix)?;
-                raw.write_to(data, o, None)?;
-            }
-            Raw::SequenceItem(raw) => {
-                write_prefix(data, o, prefix)?;
-                raw.write_to(data, o)?;
-            }
-            Raw::Alias(raw) => {
-                write_prefix(data, o, prefix)?;
-                o.write_all(b"*")?;
-                o.write_all(data.str(raw.name))?;
-            }
+        let prefix: &[u8] = prefix.map_or(&[], |id| data.prefix(id));
+
+        // An empty block collection has no text of its own, but keeps the node
+        // properties and comments before it.
+        let empty = match self {
+            Raw::Null(Null::Empty) => return Ok(()),
+            Raw::Mapping(raw) => !raw.is_flow() && raw.items.is_empty(),
+            Raw::Sequence(raw) => matches!(raw.kind, SequenceKind::Mapping) && raw.items.is_empty(),
+            _ => false,
+        };
+
+        if empty {
+            return o.write(prefix::split(prefix).0);
         }
 
-        Ok(())
+        o.write(prefix)?;
+
+        match self {
+            Raw::Null(Null::Empty) => Ok(()),
+            Raw::Null(Null::Tilde) => o.write(b"~"),
+            Raw::Null(Null::Keyword(string)) => o.write(data.str(*string)),
+            Raw::Boolean(raw) => o.write(data.str(raw.string)),
+            Raw::Number(raw) => o.write(data.str(raw.string)),
+            Raw::String(raw) => raw.write(data, o),
+            Raw::Mapping(raw) => raw.write(data, o),
+            Raw::MappingItem(raw) => raw.write(data, o, None),
+            Raw::Sequence(raw) => raw.write(data, o),
+            Raw::SequenceItem(raw) => raw.write(data, o),
+            Raw::Alias(raw) => {
+                o.write(b"*")?;
+                o.write(data.str(raw.name))
+            }
+        }
     }
 }
 
@@ -627,58 +544,6 @@ pub(crate) enum Null {
     Empty,
 }
 
-impl Null {
-    pub(crate) fn display(
-        &self,
-        data: &Data,
-        f: &mut fmt::Formatter<'_>,
-        prefix: Option<Id>,
-    ) -> fmt::Result {
-        match self {
-            Null::Keyword(string) => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                write!(f, "{}", data.str(*string))?;
-            }
-            Null::Tilde => {
-                if let Some(id) = prefix {
-                    write!(f, "{}", data.prefix(id))?;
-                }
-
-                write!(f, "~")?;
-            }
-            Null::Empty => {
-                // empty values count as null.
-            }
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn write_to<O>(&self, data: &Data, o: &mut O, prefix: Option<Id>) -> io::Result<()>
-    where
-        O: ?Sized + io::Write,
-    {
-        match self {
-            Null::Keyword(string) => {
-                write_prefix(data, o, prefix)?;
-                o.write_all(data.str(*string))?;
-            }
-            Null::Tilde => {
-                write_prefix(data, o, prefix)?;
-                write!(o, "~")?;
-            }
-            Null::Empty => {
-                // empty values count as null.
-            }
-        }
-
-        Ok(())
-    }
-}
-
 /// A YAML boolean.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde-edits", derive(Serialize, Deserialize))]
@@ -695,19 +560,6 @@ pub(crate) struct Boolean {
 impl Boolean {
     pub(crate) fn new(value: bool, string: StringId) -> Self {
         Self { value, string }
-    }
-
-    #[inline]
-    fn display(&self, data: &Data, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", data.str(self.string))
-    }
-
-    #[inline]
-    pub(crate) fn write_to<O>(&self, data: &Data, o: &mut O) -> io::Result<()>
-    where
-        O: ?Sized + io::Write,
-    {
-        o.write_all(data.str(self.string))
     }
 }
 
@@ -729,19 +581,6 @@ impl Number {
     /// A simple number.
     pub(crate) fn new(string: StringId, hint: RawNumberHint) -> Self {
         Self { string, hint }
-    }
-
-    #[inline]
-    fn display(&self, data: &Data, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", data.str(self.string))
-    }
-
-    #[inline]
-    pub(crate) fn write_to<O>(&self, data: &Data, o: &mut O) -> io::Result<()>
-    where
-        O: ?Sized + io::Write,
-    {
-        o.write_all(data.str(self.string))
     }
 }
 
@@ -898,195 +737,94 @@ impl String {
         Self { kind, id, original }
     }
 
-    fn display(&self, data: &Data, f: &mut fmt::Formatter) -> fmt::Result {
-        /// Single-quoted escape sequences:
-        /// <https://yaml.org/spec/1.2.2/#escaped-characters>.
-        fn escape_single_quoted(mut string: &bstr::BStr, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_char('\'')?;
-
-            loop {
-                let Some(n) = memchr::memchr(b'\'', string) else {
-                    write!(f, "{string}")?;
-                    break;
-                };
-
-                write!(f, "{}", &string[..n])?;
-                f.write_str("''")?;
-                string = &string[n.saturating_add(1)..];
-            }
-
-            f.write_char('\'')?;
-            Ok(())
-        }
-
-        /// Double-quoted escape sequences:
-        /// <https://yaml.org/spec/1.2.2/#escaped-characters>.
-        fn escape_double_quoted(string: &bstr::BStr, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_char('"')?;
-
-            let mut start = 0;
-
-            for (index, end, c) in string.char_indices() {
-                let esc = match c {
-                    '\u{00}' => "\\0",
-                    '\u{07}' => "\\a",
-                    '\u{08}' => "\\b",
-                    '\u{09}' => "\\t",
-                    '\n' => "\\n",
-                    '\u{0b}' => "\\v",
-                    '\u{0c}' => "\\f",
-                    '\r' => "\\r",
-                    '\u{1b}' => "\\e",
-                    '\\' => "\\\\",
-                    '\"' => "\\\"",
-                    '\u{85}' => "\\N",
-                    '\u{A0}' => "\\_",
-                    '\u{2028}' => "\\L",
-                    '\u{2029}' => "\\P",
-                    '\u{feff}' => "\\uFEFF",
-                    c if c.is_control() => {
-                        write!(f, "{}\\x{:02x}", &string[start..index], u32::from(c))?;
-                        start = end;
-                        continue;
-                    }
-                    _ => {
-                        continue;
-                    }
-                };
-
-                write!(f, "{}{esc}", &string[start..index])?;
-                start = end;
-            }
-
-            write!(f, "{}", &string[start..])?;
-            f.write_char('"')?;
-            Ok(())
-        }
-
-        match &self.kind {
-            RawStringKind::Bare => {
-                let string = data.str(self.id);
-                write!(f, "{string}")?;
-            }
-            RawStringKind::Double => {
-                let string = data.str(self.id);
-                escape_double_quoted(string, f)?;
-            }
-            RawStringKind::Single => {
-                let string = data.str(self.id);
-                escape_single_quoted(string, f)?;
-            }
-            RawStringKind::Original => {
-                let string = data.str(self.original);
-                write!(f, "{string}")?;
-            }
-            RawStringKind::Multiline { prefix } => {
-                let string = data.str(self.original);
-                write!(f, "{}{string}", data.str(*prefix))?;
-            }
-        }
-
-        Ok(())
-    }
-
-    pub(crate) fn write_to<O>(&self, data: &Data, o: &mut O) -> io::Result<()>
+    pub(crate) fn write<S>(&self, data: &Data, o: &mut S) -> Result<(), S::Error>
     where
-        O: ?Sized + io::Write,
+        S: ?Sized + Sink,
     {
-        /// Single-quoted escape sequences:
-        /// <https://yaml.org/spec/1.2.2/#escaped-characters>.
-        fn escape_single_quoted<O>(mut string: &bstr::BStr, f: &mut O) -> io::Result<()>
-        where
-            O: ?Sized + io::Write,
-        {
-            f.write_all(b"\'")?;
-
-            loop {
-                let Some(index) = memchr::memchr(b'\'', string) else {
-                    f.write_all(string)?;
-                    break;
-                };
-
-                f.write_all(&string[..index])?;
-                f.write_all(b"''")?;
-                string = &string[index.saturating_add(1)..];
-            }
-
-            f.write_all(b"\'")?;
-            Ok(())
-        }
-
-        /// Double-quoted escape sequences:
-        /// <https://yaml.org/spec/1.2.2/#escaped-characters>.
-        fn escape_double_quoted<O>(string: &bstr::BStr, o: &mut O) -> io::Result<()>
-        where
-            O: ?Sized + io::Write,
-        {
-            o.write_all(b"\"")?;
-            let mut s = 0;
-
-            for (index, end, c) in string.char_indices() {
-                let esc: &[u8] = match c {
-                    '\u{00}' => b"\\0",
-                    '\u{07}' => b"\\a",
-                    '\u{08}' => b"\\b",
-                    '\u{09}' => b"\\t",
-                    '\n' => b"\\n",
-                    '\u{0b}' => b"\\v",
-                    '\u{0c}' => b"\\f",
-                    '\r' => b"\\r",
-                    '\u{1b}' => b"\\e",
-                    '\\' => b"\\\\",
-                    '\"' => b"\\\"",
-                    '\u{85}' => b"\\N",
-                    '\u{A0}' => b"\\_",
-                    '\u{2028}' => b"\\L",
-                    '\u{2029}' => b"\\P",
-                    '\u{feff}' => b"\\uFEFF",
-                    c if c.is_control() => {
-                        o.write_all(&string[s..index])?;
-                        write!(o, "\\x{:02x}", u32::from(c))?;
-                        s = end;
-                        continue;
-                    }
-                    _ => {
-                        continue;
-                    }
-                };
-
-                o.write_all(&string[s..index])?;
-                o.write_all(esc)?;
-                s = end;
-            }
-
-            o.write_all(&string[s..])?;
-            o.write_all(b"\"")?;
-            Ok(())
-        }
-
         match &self.kind {
-            RawStringKind::Bare => {
-                o.write_all(data.str(self.id))?;
-            }
-            RawStringKind::Double => {
-                let string = data.str(self.id);
-                escape_double_quoted(string, o)?;
-            }
-            RawStringKind::Single => {
-                let string = data.str(self.id);
-                escape_single_quoted(string, o)?;
-            }
-            RawStringKind::Original => {
-                o.write_all(data.str(self.original))?;
-            }
+            RawStringKind::Bare => o.write(data.str(self.id)),
+            RawStringKind::Double => write_double_quoted(data.str(self.id), o),
+            RawStringKind::Single => write_single_quoted(data.str(self.id), o),
+            RawStringKind::Original => o.write(data.str(self.original)),
             RawStringKind::Multiline { prefix } => {
-                o.write_all(data.str(*prefix))?;
-                o.write_all(data.str(self.original))?;
+                o.write(data.str(*prefix))?;
+                o.write(data.str(self.original))
             }
         }
-
-        Ok(())
     }
+}
+
+/// Single-quoted escape sequences:
+/// <https://yaml.org/spec/1.2.2/#escaped-characters>.
+fn write_single_quoted<S>(string: &[u8], o: &mut S) -> Result<(), S::Error>
+where
+    S: ?Sized + Sink,
+{
+    o.write(b"'")?;
+
+    for (n, part) in string.split(|&b| b == b'\'').enumerate() {
+        if n > 0 {
+            o.write(b"''")?;
+        }
+
+        o.write(part)?;
+    }
+
+    o.write(b"'")
+}
+
+/// Double-quoted escape sequences:
+/// <https://yaml.org/spec/1.2.2/#escaped-characters>.
+fn write_double_quoted<S>(string: &[u8], o: &mut S) -> Result<(), S::Error>
+where
+    S: ?Sized + Sink,
+{
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+
+    let hex = |n: u32| {
+        let n = usize::try_from(n & 0xf).unwrap_or_default();
+        HEX.get(n).copied().unwrap_or(b'0')
+    };
+
+    o.write(b"\"")?;
+    let mut start = 0;
+
+    for (index, end, c) in string.char_indices() {
+        let control;
+
+        let esc: &[u8] = match c {
+            '\u{00}' => b"\\0",
+            '\u{07}' => b"\\a",
+            '\u{08}' => b"\\b",
+            '\u{09}' => b"\\t",
+            '\n' => b"\\n",
+            '\u{0b}' => b"\\v",
+            '\u{0c}' => b"\\f",
+            '\r' => b"\\r",
+            '\u{1b}' => b"\\e",
+            '\\' => b"\\\\",
+            '\"' => b"\\\"",
+            '\u{85}' => b"\\N",
+            '\u{A0}' => b"\\_",
+            '\u{2028}' => b"\\L",
+            '\u{2029}' => b"\\P",
+            '\u{feff}' => b"\\uFEFF",
+            // Control characters are all below U+00A0.
+            c if c.is_control() => {
+                let c = u32::from(c);
+                control = [b'\\', b'x', hex(c >> 4), hex(c)];
+                &control
+            }
+            _ => continue,
+        };
+
+        o.write(string.get(start..index).unwrap_or_default())?;
+        o.write(esc)?;
+        start = end;
+    }
+
+    o.write(string.get(start..).unwrap_or_default())?;
+    o.write(b"\"")
 }
 
 /// The kind of a raw sequence.
@@ -1138,93 +876,37 @@ pub(crate) struct Sequence {
 }
 
 impl Sequence {
-    /// Display the sequence.
-    pub(crate) fn display(
-        &self,
-        data: &Data,
-        f: &mut fmt::Formatter,
-        prefix: Option<Id>,
-    ) -> fmt::Result {
-        if matches!(self.kind, SequenceKind::Inline { .. }) || !self.items.is_empty() {
-            if let Some(id) = prefix {
-                write!(f, "{}", data.prefix(id))?;
-            }
-        } else {
-            write!(f, "{}", empty_prefix(data, prefix))?;
-        }
-
-        if let SequenceKind::Inline { .. } = &self.kind {
-            write!(f, "[")?;
-        }
-
-        let mut it = self.items.iter().peekable();
-
-        while let Some(item) = it.next() {
-            write!(f, "{}", data.prefix(*item))?;
-
-            if let SequenceKind::Mapping = self.kind {
-                write!(f, "-")?;
-            }
-
-            data.sequence_item(*item).display(data, f)?;
-
-            if it.peek().is_some() {
-                if let SequenceKind::Inline { .. } = self.kind {
-                    write!(f, ",")?;
-                }
-            }
-        }
-
-        if let SequenceKind::Inline { trailing, suffix } = &self.kind {
-            if *trailing {
-                write!(f, ",")?;
-            }
-
-            write!(f, "{}]", data.str(*suffix))?;
-        }
-
-        Ok(())
-    }
-
-    fn write_to<O>(&self, data: &Data, o: &mut O, prefix: Option<Id>) -> io::Result<()>
+    fn write<S>(&self, data: &Data, o: &mut S) -> Result<(), S::Error>
     where
-        O: ?Sized + io::Write,
+        S: ?Sized + Sink,
     {
-        if matches!(self.kind, SequenceKind::Inline { .. }) || !self.items.is_empty() {
-            write_prefix(data, o, prefix)?;
-        } else {
-            o.write_all(empty_prefix(data, prefix))?;
+        let flow = matches!(self.kind, SequenceKind::Inline { .. });
+
+        if flow {
+            o.write(b"[")?;
         }
 
-        if let SequenceKind::Inline { .. } = &self.kind {
-            write!(o, "[")?;
-        }
-
-        let mut it = self.items.iter().peekable();
-
-        while let Some(item) = it.next() {
-            o.write_all(data.prefix(*item))?;
-
-            if let SequenceKind::Mapping = self.kind {
-                write!(o, "-")?;
+        for (n, &id) in self.items.iter().enumerate() {
+            if flow && n > 0 {
+                o.write(b",")?;
             }
 
-            data.sequence_item(*item).write_to(data, o)?;
+            o.write(data.prefix(id))?;
 
-            if it.peek().is_some() {
-                if let SequenceKind::Inline { .. } = self.kind {
-                    write!(o, ",")?;
-                }
+            if !flow {
+                o.write(b"-")?;
             }
+
+            data.sequence_item(id).write(data, o)?;
         }
 
         if let SequenceKind::Inline { trailing, suffix } = &self.kind {
             if *trailing {
-                write!(o, ",")?;
+                o.write(b",")?;
             }
 
-            o.write_all(data.str(*suffix))?;
-            write!(o, "]")?;
+            o.write(data.str(*suffix))?;
+            o.write(b"]")?;
         }
 
         Ok(())
@@ -1246,19 +928,12 @@ pub(crate) struct SequenceItem {
 }
 
 impl SequenceItem {
-    fn display(&self, data: &Data, f: &mut fmt::Formatter) -> fmt::Result {
-        data.raw(self.value).display(data, f, Some(self.value))?;
-        write!(f, "{}", data.str(self.separator_prefix))?;
-        Ok(())
-    }
-
-    fn write_to<O>(&self, data: &Data, o: &mut O) -> io::Result<()>
+    fn write<S>(&self, data: &Data, o: &mut S) -> Result<(), S::Error>
     where
-        O: ?Sized + io::Write,
+        S: ?Sized + Sink,
     {
-        data.raw(self.value).write_to(data, o, Some(self.value))?;
-        o.write_all(data.str(self.separator_prefix))?;
-        Ok(())
+        data.raw(self.value).write(data, o, Some(self.value))?;
+        o.write(data.str(self.separator_prefix))
     }
 }
 
@@ -1336,95 +1011,36 @@ impl Mapping {
         }
     }
 
-    /// Display the mapping.
-    pub(crate) fn display(
-        &self,
-        data: &Data,
-        f: &mut fmt::Formatter,
-        prefix: Option<Id>,
-    ) -> fmt::Result {
-        let flow = self.is_flow();
-        let braces = self.has_braces();
-
-        if flow || !self.items.is_empty() {
-            if let Some(id) = prefix {
-                write!(f, "{}", data.prefix(id))?;
-            }
-        } else {
-            write!(f, "{}", empty_prefix(data, prefix))?;
-        }
-
-        if braces {
-            write!(f, "{{")?;
-        }
-
-        let mut it = self.items.iter().peekable();
-
-        while let Some(id) = it.next() {
-            let item = data.mapping_item(*id);
-            write!(f, "{}", data.prefix(*id))?;
-            item.display(data, f, self.block_indent())?;
-
-            if flow && it.peek().is_some() {
-                write!(f, ",")?;
-            }
-        }
-
-        if let MappingKind::Inline { trailing, suffix } = &self.kind {
-            if *trailing {
-                write!(f, ",")?;
-            }
-
-            let suffix = data.str(*suffix);
-            write!(f, "{suffix}")?;
-        }
-
-        if braces {
-            write!(f, "}}")?;
-        }
-
-        Ok(())
-    }
-
-    fn write_to<O>(&self, data: &Data, o: &mut O, prefix: Option<Id>) -> io::Result<()>
+    fn write<S>(&self, data: &Data, o: &mut S) -> Result<(), S::Error>
     where
-        O: ?Sized + io::Write,
+        S: ?Sized + Sink,
     {
         let flow = self.is_flow();
         let braces = self.has_braces();
 
-        if flow || !self.items.is_empty() {
-            write_prefix(data, o, prefix)?;
-        } else {
-            o.write_all(empty_prefix(data, prefix))?;
-        }
-
         if braces {
-            write!(o, "{{")?;
+            o.write(b"{")?;
         }
 
-        let mut it = self.items.iter().peekable();
-
-        while let Some(id) = it.next() {
-            o.write_all(data.prefix(*id))?;
-            data.mapping_item(*id)
-                .write_to(data, o, self.block_indent())?;
-
-            if flow && it.peek().is_some() {
-                write!(o, ",")?;
+        for (n, &id) in self.items.iter().enumerate() {
+            if flow && n > 0 {
+                o.write(b",")?;
             }
+
+            o.write(data.prefix(id))?;
+            data.mapping_item(id).write(data, o, self.block_indent())?;
         }
 
         if let MappingKind::Inline { trailing, suffix } = &self.kind {
             if *trailing {
-                write!(o, ",")?;
+                o.write(b",")?;
             }
 
-            o.write_all(data.str(*suffix))?;
+            o.write(data.str(*suffix))?;
         }
 
         if braces {
-            write!(o, "}}")?;
+            o.write(b"}")?;
         }
 
         Ok(())
@@ -1475,38 +1091,25 @@ impl MappingItem {
         None
     }
 
-    fn display(&self, data: &Data, f: &mut fmt::Formatter, indent: Option<usize>) -> fmt::Result {
-        self.key.display(data, f)?;
-
-        if self.has_separator(data) {
-            if let Some(indent) = self.separator_indent(data, indent) {
-                write!(f, "\n{:indent$}", "")?;
-            }
-
-            write!(f, ":")?;
-        }
-
-        data.raw(self.value).display(data, f, Some(self.value))?;
-        write!(f, "{}", data.str(self.separator_prefix))?;
-        Ok(())
-    }
-
-    fn write_to<O>(&self, data: &Data, o: &mut O, indent: Option<usize>) -> io::Result<()>
+    fn write<S>(&self, data: &Data, o: &mut S, indent: Option<usize>) -> Result<(), S::Error>
     where
-        O: ?Sized + io::Write,
+        S: ?Sized + Sink,
     {
-        self.key.write_to(data, o)?;
+        self.key.write(data, o)?;
 
         if self.has_separator(data) {
             if let Some(indent) = self.separator_indent(data, indent) {
-                write!(o, "\n{:indent$}", "")?;
+                o.write(&[NEWLINE])?;
+
+                for _ in 0..indent {
+                    o.write(&[SPACE])?;
+                }
             }
 
-            write!(o, ":")?;
+            o.write(b":")?;
         }
 
-        data.raw(self.value).write_to(data, o, Some(self.value))?;
-        o.write_all(data.str(self.separator_prefix))?;
-        Ok(())
+        data.raw(self.value).write(data, o, Some(self.value))?;
+        o.write(data.str(self.separator_prefix))
     }
 }

@@ -10,6 +10,7 @@ use bstr::BStr;
 
 use crate::yaml::data::{Data, Id};
 use crate::yaml::raw::{self, Null, Raw, RawStringKind, NEWLINE, SPACE};
+use crate::yaml::sink::{FmtSink, IoSink, Sink};
 use crate::yaml::{Document, Stream};
 
 /// How collections are laid out by pretty printing.
@@ -371,49 +372,6 @@ impl io::Write for FirstNewline {
     }
 }
 
-trait Sink {
-    type Error;
-
-    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
-}
-
-impl<S> Sink for &mut S
-where
-    S: ?Sized + Sink,
-{
-    type Error = S::Error;
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-        (**self).write(bytes)
-    }
-}
-
-struct IoSink<O>(O);
-
-impl<O> Sink for IoSink<O>
-where
-    O: io::Write,
-{
-    type Error = io::Error;
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-        self.0.write_all(bytes)
-    }
-}
-
-struct FmtSink<'a, 'b>(&'a mut fmt::Formatter<'b>);
-
-impl Sink for FmtSink<'_, '_> {
-    type Error = fmt::Error;
-
-    #[inline]
-    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-        write!(self.0, "{}", BStr::new(bytes))
-    }
-}
-
 /// The style a collection is written in.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Style {
@@ -756,8 +714,7 @@ where
     fn scalar(&self, string: &'a raw::String, flow: bool) -> Cow<'a, [u8]> {
         if let Some(kind) = self.requote(string, flow) {
             let mut out = Vec::new();
-            // Writing to a vector never fails.
-            let _ = raw::String::new(kind, string.id, string.id).write_to(self.data, &mut out);
+            let Ok(()) = raw::String::new(kind, string.id, string.id).write(self.data, &mut out);
             return Cow::Owned(out);
         }
 
@@ -768,8 +725,7 @@ where
             }
             _ => {
                 let mut out = Vec::new();
-                // Writing to a vector never fails.
-                let _ = string.write_to(self.data, &mut out);
+                let Ok(()) = string.write(self.data, &mut out);
                 Cow::Owned(out)
             }
         }

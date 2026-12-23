@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::yaml::data::{Data, Id};
 use crate::yaml::raw::{self, Raw};
+use crate::yaml::sink::FmtSink;
 use crate::yaml::{Any, Mapping, Number, Sequence, String};
 
 /// The kind of a multiline string.
@@ -776,7 +777,9 @@ impl<'a> Value<'a> {
 impl fmt::Display for Value<'_> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.data.raw(self.id).display(self.data, f, None)
+        self.data
+            .raw(self.id)
+            .write(self.data, &mut FmtSink(f), None)
     }
 }
 
@@ -790,7 +793,7 @@ impl fmt::Debug for Value<'_> {
                 self.0
                     .data
                     .raw(self.0.id)
-                    .display(self.0.data, f, Some(self.0.id))
+                    .write(self.0.data, &mut FmtSink(f), Some(self.0.id))
             }
         }
 
