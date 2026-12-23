@@ -1,4 +1,4 @@
-#![cfg(feature = "serde-edits")]
+#![cfg(all(feature = "yaml", feature = "serde-edits"))]
 
 use anyhow::Result;
 use nondestructive::yaml;

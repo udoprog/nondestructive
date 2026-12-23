@@ -28,6 +28,8 @@
 //! * `TOML_TEST_BLESS=1` rewrites the known-failures list from the current
 //!   results.
 
+#![cfg(feature = "toml")]
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write as _;

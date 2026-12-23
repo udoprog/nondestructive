@@ -1,3 +1,5 @@
+#![cfg(feature = "yaml")]
+
 use nondestructive::yaml::{Document, Separator};
 
 /// Test case from <https://github.com/udoprog/nondestructive/issues/18>.

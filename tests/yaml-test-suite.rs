@@ -23,6 +23,8 @@
 //! * `YAML_TEST_SUITE_BLESS=1` rewrites the known-failures list from the
 //!   current results.
 
+#![cfg(feature = "yaml")]
+
 use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write as _;

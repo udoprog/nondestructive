@@ -11,7 +11,12 @@ repository = "https://github.com/udoprog/nondestructive"
 license = "MIT OR Apache-2.0"
 keywords = ["toml", "yaml"]
 categories = ["encoding", "parser-implementations"]
-exclude = ["/tests/yaml-test-suite", "/tests/toml-test"]
+exclude = [
+    "/tests/yaml-test-suite",
+    "/tests/yaml-test-suite.rs",
+    "/tests/toml-test",
+    "/tests/toml-test.rs",
+]
 
 [features]
 default = ["std", "yaml", "toml"]
@@ -25,6 +30,10 @@ alloc = ["musli-core02?/alloc"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(doc_cfg, nondestructive_write_to_eq)'] }
+
+[[example]]
+name = "load"
+required-features = ["yaml"]
 
 [dependencies]
 bstr = { version = "1.4.0", default-features = false }

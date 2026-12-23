@@ -1,3 +1,5 @@
+#![cfg(feature = "yaml")]
+
 use anyhow::{Context, Result};
 use nondestructive::yaml;
 

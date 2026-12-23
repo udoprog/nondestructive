@@ -1,4 +1,4 @@
-#![cfg(feature = "musli02")]
+#![cfg(all(feature = "yaml", feature = "musli02"))]
 
 use anyhow::{Context, Result};
 use nondestructive::yaml;
