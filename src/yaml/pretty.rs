@@ -977,9 +977,7 @@ where
                 let in_flow = matches!(position, Position::Flow | Position::FlowValue);
                 self.style(id, in_flow, false)
             }
-            Raw::Null(Null::Empty) => Style::Empty,
-            // A value with properties and no content.
-            Raw::Null(Null::Keyword(string)) if data.str(*string).is_empty() => Style::Empty,
+            raw if is_empty_null(data, raw) => Style::Empty,
             Raw::String(string) if block_scalar(data, string).is_some() => {
                 self.write(&[SPACE])?;
                 return self.content(id, parent, false);
@@ -1179,7 +1177,7 @@ where
 
                         // libyaml needs a space between a `:` and what
                         // follows an empty value.
-                        if matches!(data.raw(it.value), Raw::Null(Null::Empty))
+                        if is_empty_null(data, data.raw(it.value))
                             && properties(data.prefix(it.value)).is_empty()
                         {
                             self.write(&[SPACE])?;
@@ -1333,6 +1331,15 @@ fn has_own_line_comment(gap: &[u8]) -> bool {
 fn has_comment(gap: &[u8]) -> bool {
     gap.split(|&b| b == NEWLINE)
         .any(|line| split_comment(line).1.is_some())
+}
+
+/// Test if `raw` is a null without any text, which may still have properties.
+fn is_empty_null(data: &Data, raw: &Raw) -> bool {
+    match raw {
+        Raw::Null(Null::Empty) => true,
+        Raw::Null(Null::Keyword(string)) => data.str(*string).is_empty(),
+        _ => false,
+    }
 }
 
 /// The node properties in the prefix of a value.

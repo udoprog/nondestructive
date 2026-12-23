@@ -229,6 +229,15 @@ impl<'a> MappingMut<'a> {
         Self { data, id }
     }
 
+    /// Drop the trailing `,` once there is no item for it to follow.
+    fn reset_trailing(&mut self) {
+        let mapping = self.data.mapping_mut(self.id);
+
+        if let raw::MappingKind::Inline { trailing, .. } = &mut mapping.kind {
+            *trailing &= !mapping.items.is_empty();
+        }
+    }
+
     /// Make insertion prefix.
     fn make_prefix(&mut self) -> StringId {
         let mut out = Vec::new();
@@ -276,6 +285,11 @@ impl<'a> MappingMut<'a> {
                 mapping.items.first().copied(),
                 mapping.items.last().copied(),
             );
+
+            if let Some(last) = last {
+                self.data.before_separator(last);
+            }
+
             self.data.flow_item_prefix(first, last, suffix)
         } else if mapping.items.last().is_some() {
             self.make_prefix()
@@ -290,6 +304,12 @@ impl<'a> MappingMut<'a> {
         let value_prefix = match separator {
             Separator::Auto => self.data.insert_str(" "),
             Separator::Custom(separator) => self.data.insert_str(separator),
+        };
+
+        let value = if flow {
+            self.data.flow_value(value)
+        } else {
+            value
         };
 
         let value = self.data.insert(value, value_prefix, Some(item_id));
@@ -379,6 +399,9 @@ impl<'a> MappingMut<'a> {
                 (item_prefix, self.data.insert_str(""))
             }
             raw::MappingKind::Pair => {
+                // The pair gets braces, so its text no longer ends where the
+                // value of its item does.
+                self.data.before_separator(at);
                 let suffix = self.data.insert_str("");
                 self.flow_insert_prefixes(at, before, after, false, suffix)
             }
@@ -395,6 +418,12 @@ impl<'a> MappingMut<'a> {
         let item_id = self
             .data
             .insert(Raw::Null(raw::Null::Empty), item_prefix, Some(self.id));
+        let value = if flow {
+            self.data.flow_value(value)
+        } else {
+            value
+        };
+
         let value = self.data.insert(value, value_prefix, Some(item_id));
 
         self.data.replace(
@@ -724,6 +753,7 @@ impl<'a> MappingMut<'a> {
         }
 
         self.data.drop(item);
+        self.reset_trailing();
         true
     }
 
@@ -761,6 +791,7 @@ impl<'a> MappingMut<'a> {
         }
 
         self.data.mapping_mut(self.id).items = items;
+        self.reset_trailing();
     }
 
     /// Insert a new null value and return a [`ValueMut`] to the newly inserted

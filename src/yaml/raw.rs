@@ -82,7 +82,13 @@ where
 {
     let parent = container_indent(data, id);
     let indent = parent.map_or(2, |p| p.wrapping_add(2));
-    build_block(data, &[], indent, parent, iter, block)
+    let raw = build_block(data, &[], indent, parent, iter, block);
+
+    if data.is_flow(id) {
+        return quote_block(raw);
+    }
+
+    raw
 }
 
 /// Construct a block to replace the value `id`.
@@ -107,7 +113,21 @@ where
         None => (Vec::new(), parent.map_or(2, |p| p.wrapping_add(2))),
     };
 
-    build_block(data, &line, indent, parent, iter, block)
+    let raw = build_block(data, &line, indent, parent, iter, block);
+
+    if data.in_flow(id) {
+        return quote_block(raw);
+    }
+
+    raw
+}
+
+/// Quote the string of a block, for a flow collection which can't hold blocks.
+fn quote_block(raw: Raw) -> Raw {
+    match raw {
+        Raw::String(raw) => Raw::String(String::new(RawStringKind::Double, raw.id, raw.id)),
+        raw => raw,
+    }
 }
 
 /// Fit the block built at `id` by [`new_block`] or [`new_value_block`] to the
@@ -120,6 +140,11 @@ pub(crate) fn settle_block(data: &mut Data, id: Id) {
     let Raw::String(string) = data.raw(id) else {
         return;
     };
+
+    // A block in a flow collection is a quoted string.
+    if !matches!(string.kind, RawStringKind::Original) {
+        return;
+    }
 
     let original = string.original;
     let mut value = data.str(string.id).to_vec();

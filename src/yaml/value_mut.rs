@@ -390,6 +390,9 @@ macro_rules! set_number {
 impl<'a> ValueMut<'a> {
     /// Replace the current value with the specified null value.
     ///
+    /// A flow sequence can't hold an item without any text, so [`Null::Empty`]
+    /// is written as `null` there.
+    ///
     /// # Examples
     ///
     /// ```
@@ -486,7 +489,7 @@ impl<'a> ValueMut<'a> {
     where
         S: AsRef<str>,
     {
-        let flow = self.data.is_flow(self.id);
+        let flow = self.data.in_flow(self.id);
         let value = raw::new_string(self.data, string, flow);
         self.data.set_value(self.id, value);
     }
@@ -530,6 +533,9 @@ impl<'a> ValueMut<'a> {
     /// [`Chomp::Keep`][crate::yaml::Chomp::Keep]. If the first non-empty line
     /// starts with whitespace, an indentation indicator such as `|2` is written
     /// so that the whitespace stays part of the value.
+    ///
+    /// A flow collection can't hold a block, so inside of one the same value is
+    /// written as a double-quoted string instead.
     ///
     /// # Examples
     ///
@@ -667,6 +673,10 @@ impl<'a> ValueMut<'a> {
 
     /// Make the value into a mapping, unless it already is one.
     ///
+    /// Inside a flow collection this makes a flow mapping, which is written `{}`
+    /// while empty. Anywhere else it makes a block mapping, which reads as null
+    /// while empty.
+    ///
     /// # Examples
     ///
     /// ```
@@ -742,20 +752,47 @@ impl<'a> ValueMut<'a> {
     /// );
     /// # Ok::<_, anyhow::Error>(())
     /// ```
+    ///
+    /// Making a new mapping inside of a flow collection:
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice("{a: 1}")?;
+    /// let root = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// root.get_into_mut("a").context("missing a")?.make_mapping().insert_u32("k", 1);
+    ///
+    /// assert_eq!(doc.to_string(), "{a: {k: 1}}");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[inline]
     #[must_use]
     pub fn make_mapping(self) -> MappingMut<'a> {
         if !matches!(self.data.raw(self.id), Raw::Mapping(..)) {
-            let (indent, prefix) = self.data.collection_prefix(self.id);
+            let (indent, kind) = if self.data.in_flow(self.id) {
+                self.data.fit_prefix(self.id);
+                let suffix = self.data.insert_str("");
 
-            self.data.replace_with(
+                let kind = raw::MappingKind::Inline {
+                    trailing: false,
+                    suffix,
+                };
+
+                (0, kind)
+            } else {
+                let (indent, prefix) = self.data.collection_prefix(self.id);
+                self.data.set_prefix(self.id, prefix);
+                (indent, raw::MappingKind::Mapping)
+            };
+
+            self.data.replace(
                 self.id,
-                prefix,
-                Raw::Mapping(raw::Mapping {
+                raw::Mapping {
                     indent,
-                    kind: raw::MappingKind::Mapping,
+                    kind,
                     items: Vec::new(),
-                }),
+                },
             );
         }
 
@@ -763,6 +800,10 @@ impl<'a> ValueMut<'a> {
     }
 
     /// Make the value into a sequence, unless it already is one.
+    ///
+    /// Inside a flow collection this makes a flow sequence, which is written `[]`
+    /// while empty. Anywhere else it makes a block sequence, which reads as null
+    /// while empty.
     ///
     /// # Examples
     ///
@@ -808,20 +849,47 @@ impl<'a> ValueMut<'a> {
     /// );
     /// # Ok::<_, anyhow::Error>(())
     /// ```
+    ///
+    /// Making a new sequence inside of a flow collection:
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::yaml;
+    ///
+    /// let mut doc = yaml::from_slice("{a: 1}")?;
+    /// let root = doc.as_mut().into_mapping_mut().context("not a mapping")?;
+    /// root.get_into_mut("a").context("missing a")?.make_sequence().push_u32(1);
+    ///
+    /// assert_eq!(doc.to_string(), "{a: [1]}");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
     #[inline]
     #[must_use]
     pub fn make_sequence(self) -> SequenceMut<'a> {
         if !matches!(self.data.raw(self.id), Raw::Sequence(..)) {
-            let (indent, prefix) = self.data.collection_prefix(self.id);
+            let (indent, kind) = if self.data.in_flow(self.id) {
+                self.data.fit_prefix(self.id);
+                let suffix = self.data.insert_str("");
 
-            self.data.replace_with(
+                let kind = raw::SequenceKind::Inline {
+                    trailing: false,
+                    suffix,
+                };
+
+                (0, kind)
+            } else {
+                let (indent, prefix) = self.data.collection_prefix(self.id);
+                self.data.set_prefix(self.id, prefix);
+                (indent, raw::SequenceKind::Mapping)
+            };
+
+            self.data.replace(
                 self.id,
-                prefix,
-                Raw::Sequence(raw::Sequence {
+                raw::Sequence {
                     indent,
-                    kind: raw::SequenceKind::Mapping,
+                    kind,
                     items: Vec::new(),
-                }),
+                },
             );
         }
 

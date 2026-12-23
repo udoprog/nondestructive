@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use crate::yaml::data::{Data, Id, StringId};
 use crate::yaml::raw::{self, Raw, NEWLINE, SPACE};
+use crate::yaml::Null;
 
 impl Data {
     /// Test if `id` is nested inside a flow collection.
@@ -27,6 +28,14 @@ impl Data {
 
     /// Replace the value `id` with `raw`, which is not a block collection.
     pub(crate) fn set_value(&mut self, id: Id, raw: Raw) {
+        let is_item = self.parent_is_item(id);
+
+        let raw = if is_item && self.in_flow(id) {
+            self.flow_item(raw)
+        } else {
+            raw
+        };
+
         if matches!(raw, Raw::Null(raw::Null::Empty)) {
             self.set_empty(id);
             return;
@@ -36,38 +45,101 @@ impl Data {
         self.replace(id, raw);
     }
 
+    /// Fit `raw` to an item of a flow sequence, where an empty null has to be
+    /// written since there is no item without any text.
+    pub(crate) fn flow_item(&mut self, raw: Raw) -> Raw {
+        match raw {
+            Raw::Null(raw::Null::Empty) => raw::new_null(self, Null::Keyword),
+            raw => raw,
+        }
+    }
+
+    /// Fit `raw` to a value of a flow mapping, where an empty null is written
+    /// with its prefix since libyaml needs a space after the `:`.
+    pub(crate) fn flow_value(&mut self, raw: Raw) -> Raw {
+        match raw {
+            Raw::Null(raw::Null::Empty) => self.only_prefix(),
+            raw => raw,
+        }
+    }
+
+    /// Prepare the last item of a flow collection for a `,` directly after it.
+    ///
+    /// The whitespace after a parsed `a: ` belongs to the end of the
+    /// collection, so the space which has to follow the `:` is added.
+    pub(crate) fn before_separator(&mut self, item: Id) {
+        let (value, separator_prefix) = match self.raw(item) {
+            Raw::MappingItem(item) if !item.key_only => (item.value, item.separator_prefix),
+            Raw::SequenceItem(item) => (item.value, item.separator_prefix),
+            _ => return,
+        };
+
+        if !self.str(separator_prefix).is_empty() {
+            return;
+        }
+
+        match self.raw(value) {
+            Raw::Null(raw::Null::Empty) => self.set_empty(value),
+            Raw::Mapping(mapping) if !mapping.has_braces() => {
+                if let Some(&last) = mapping.items.last() {
+                    self.before_separator(last);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A null without any text, but whose prefix is written.
+    fn only_prefix(&mut self) -> Raw {
+        Raw::Null(raw::Null::Keyword(self.insert_str("")))
+    }
+
+    fn parent_is_item(&self, id: Id) -> bool {
+        self.layout(id)
+            .parent
+            .is_some_and(|item| matches!(self.raw(item), Raw::SequenceItem(..)))
+    }
+
     /// Replace the value `id` with an empty null.
     fn set_empty(&mut self, id: Id) {
-        let is_root = self.layout(id).parent.is_none();
         let (text, space) = split(self.prefix(id));
-        let has_line = own_line(space).is_some();
 
-        // The prefix of the root is always written.
-        if is_root {
-            if !text.is_empty() && !has_line {
-                self.set_text(id);
+        let raw = match self.layout(id).parent {
+            // The prefix of the root is always written.
+            None => {
+                if !text.is_empty() && own_line(space).is_none() {
+                    self.set_text(id);
+                }
+
+                Raw::Null(raw::Null::Empty)
             }
+            Some(item) if self.in_flow(id) => {
+                let key_only = matches!(self.raw(item), Raw::MappingItem(item) if item.key_only);
 
-            self.replace(id, Raw::Null(raw::Null::Empty));
-            return;
-        }
+                if key_only && text.is_empty() {
+                    Raw::Null(raw::Null::Empty)
+                } else {
+                    self.fit_prefix(id);
 
-        if text.is_empty() {
-            self.fit_prefix(id);
-            self.replace(id, Raw::Null(raw::Null::Empty));
-            return;
-        }
+                    if self.prefix(id).is_empty() {
+                        let prefix = self.insert_str(" ");
+                        self.set_prefix(id, prefix);
+                    }
 
-        // An empty null is written without its prefix, so what has to stay is
-        // represented like a value which was parsed with only properties.
-        if self.in_flow(id) {
-            self.fit_prefix(id);
-        } else {
-            self.set_text(id);
-        }
+                    self.only_prefix()
+                }
+            }
+            Some(..) if text.is_empty() => {
+                self.fit_prefix(id);
+                Raw::Null(raw::Null::Empty)
+            }
+            Some(..) => {
+                self.set_text(id);
+                self.only_prefix()
+            }
+        };
 
-        let empty = self.insert_str("");
-        self.replace(id, Raw::Null(raw::Null::Keyword(empty)));
+        self.replace(id, raw);
     }
 
     /// Drop the whitespace at the end of the prefix of `id`.
@@ -121,11 +193,8 @@ impl Data {
     /// The collection starts on a line of its own, or directly after the `-` of
     /// a sequence item when nothing else is on that line.
     pub(crate) fn collection_prefix(&mut self, id: Id) -> (usize, StringId) {
-        let layout = self.layout(id);
-        let prefix = layout.prefix;
-        let is_item = layout
-            .parent
-            .is_some_and(|item| matches!(self.raw(item), Raw::SequenceItem(..)));
+        let prefix = self.layout(id).prefix;
+        let is_item = self.parent_is_item(id);
         let parent = self.parent_indent(id);
         let (text, space) = split(self.str(prefix));
         let is_indent = |line: &[u8]| line.iter().all(|&b| b == SPACE);

@@ -6,6 +6,7 @@ mod escape;
 mod explicit_key;
 mod float_output;
 mod flow;
+mod flow_edits;
 mod insert_key;
 mod mapping;
 mod multiline;

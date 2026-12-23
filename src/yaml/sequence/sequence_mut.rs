@@ -298,6 +298,15 @@ impl<'a> SequenceMut<'a> {
         self.data.insert_str(out)
     }
 
+    /// Drop the trailing `,` once there is no item for it to follow.
+    fn reset_trailing(&mut self) {
+        let sequence = self.data.sequence_mut(self.id);
+
+        if let raw::SequenceKind::Inline { trailing, .. } = &mut sequence.kind {
+            *trailing &= !sequence.items.is_empty();
+        }
+    }
+
     /// The spacing which follows the `-` of `neighbour`, leaving out its node
     /// properties, comments and line breaks.
     fn auto_separator(&mut self, neighbour: Option<Id>, flow: bool) -> StringId {
@@ -325,6 +334,11 @@ impl<'a> SequenceMut<'a> {
                 sequence.items.first().copied(),
                 sequence.items.last().copied(),
             );
+
+            if let Some(last) = last {
+                self.data.before_separator(last);
+            }
+
             (self.data.flow_item_prefix(first, last, suffix), true)
         } else if sequence.items.last().is_some() {
             (self.make_prefix(), false)
@@ -342,6 +356,12 @@ impl<'a> SequenceMut<'a> {
                 self.auto_separator(last, flow)
             }
             Separator::Custom(separator) => self.data.insert_str(separator),
+        };
+
+        let value = if flow {
+            self.data.flow_item(value)
+        } else {
+            value
         };
 
         let value = self.data.insert(value, value_prefix, Some(item_id));
@@ -441,6 +461,12 @@ impl<'a> SequenceMut<'a> {
         let item_id = self
             .data
             .insert(Raw::Null(raw::Null::Empty), item_prefix, Some(self.id));
+        let value = if flow {
+            self.data.flow_item(value)
+        } else {
+            value
+        };
+
         let value = self.data.insert(value, value_prefix, Some(item_id));
 
         self.data.replace(
@@ -651,6 +677,7 @@ impl<'a> SequenceMut<'a> {
         }
 
         self.data.drop(item);
+        self.reset_trailing();
         true
     }
 
@@ -687,6 +714,7 @@ impl<'a> SequenceMut<'a> {
         }
 
         self.data.sequence_mut(self.id).items = items;
+        self.reset_trailing();
     }
 
     /// Push a new null value and return a [`ValueMut`] to the newly pushed value.

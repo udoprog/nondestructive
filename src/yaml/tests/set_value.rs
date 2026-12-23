@@ -281,6 +281,9 @@ fn set_empty_null() -> Result<()> {
     set_empty("- !t 1\n- 2\n", Index(0), "- !t\n- 2\n")?;
     set_empty("{a: &x 1, b: *x }", Key("a"), "{a: &x , b: *x }")?;
     set_empty("{a: # c\n 1, b: 2}", Key("a"), "{a: # c\n , b: 2}")?;
+    set_empty("{\"a\":1}", Key("a"), "{\"a\": }")?;
+    set_empty("{a, b: 1}", Key("a"), "{a, b: 1}")?;
+    set_empty("---\n1\n", Root, "---\n\n")?;
     set_empty("--- &x 1\n", Root, "--- &x\n")?;
 
     // The value goes back to where it was.
