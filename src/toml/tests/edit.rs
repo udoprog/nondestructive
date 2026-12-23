@@ -3,7 +3,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::toml::{self, Any, ArrayMut, Date, Datetime, Document, TableMut, Value};
+use crate::toml::{self, Any, ArrayMut, Date, Datetime, Document, TableMut, Time, Value};
 
 /// A canonical form of a value, with keys sorted.
 fn canonical(value: Value<'_>) -> String {
@@ -90,16 +90,41 @@ fn set_scalars() {
 
 #[test]
 fn invalid_datetime_is_ignored() {
+    let time = |nanosecond| Datetime {
+        date: None,
+        time: Some(Time {
+            hour: 1,
+            minute: 2,
+            second: 3,
+            nanosecond,
+        }),
+        offset: None,
+    };
+
+    let none = Datetime {
+        date: None,
+        time: None,
+        offset: None,
+    };
+
+    for value in [none, time(1_000_000_000), time(u32::MAX)] {
+        edit(
+            "a = 1\nb = []\n",
+            |doc| {
+                let mut root = root(doc);
+                root.get_mut("a").unwrap().set_datetime(value);
+                root.insert_datetime("c", value);
+                let mut b = root.get_into_mut("b").unwrap().into_array_mut().unwrap();
+                b.push_datetime(value);
+            },
+            "a = 1\nb = []\n",
+        );
+    }
+
     edit(
         "a = 1\n",
-        |doc| {
-            root(doc).get_mut("a").unwrap().set_datetime(Datetime {
-                date: None,
-                time: None,
-                offset: None,
-            });
-        },
-        "a = 1\n",
+        |doc| root(doc).insert_datetime("a", time(999_999_999)),
+        "a = 01:02:03.999999999\n",
     );
 }
 

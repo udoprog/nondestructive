@@ -687,10 +687,12 @@ pub(crate) fn new_float(value: f64) -> Raw {
     Raw::Float { raw, value }
 }
 
-/// A date-time, if it is one of the four kinds TOML has.
+/// A date-time, if it is one of the four kinds TOML has and all of its parts
+/// are in range.
 pub(crate) fn new_datetime(value: Datetime) -> Option<Raw> {
     let raw: Box<str> = value.to_string().into();
-    let value = datetime::parse(&raw)?;
+    // The text of a part which is out of range can read as another value.
+    let value = datetime::parse(&raw).filter(|parsed| *parsed == value)?;
     Some(Raw::Datetime { raw, value })
 }
 

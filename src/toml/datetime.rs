@@ -20,8 +20,8 @@ pub struct Time {
     pub minute: u8,
     /// The second, from 0 to 60 to allow for leap seconds.
     pub second: u8,
-    /// Fractions of a second in nanoseconds. Digits beyond nanoseconds are
-    /// truncated.
+    /// Fractions of a second in nanoseconds, from 0 to 999999999. Digits
+    /// beyond nanoseconds are truncated.
     pub nanosecond: u32,
 }
 
