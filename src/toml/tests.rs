@@ -1,3 +1,5 @@
+#![allow(clippy::string_slice)]
+
 mod depth;
 mod edit;
 mod pretty;

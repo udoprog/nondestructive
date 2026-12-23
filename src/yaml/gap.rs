@@ -40,6 +40,10 @@ impl Data {
     /// Find the text after the entry or value `id`, unless it is in a flow
     /// collection or a key.
     fn gap(&self, mut id: Id) -> Option<Gap> {
+        if !self.contains(id) {
+            return None;
+        }
+
         loop {
             let Some(parent) = self.layout(id).parent else {
                 return Some(Gap::Suffix);
@@ -369,7 +373,8 @@ impl Data {
             text.split(|&b| b == NEWLINE).any(|l| l.starts_with(marker))
         };
 
-        if self.layout(id).parent.is_some()
+        if !self.contains(id)
+            || self.layout(id).parent.is_some()
             || !is_marked(self.suffix(), b"...")
             || is_marked(self.prefix(id), b"---")
         {

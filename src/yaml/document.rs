@@ -39,8 +39,12 @@ use crate::yaml::{Format, Pretty, Value, ValueMut};
 #[derive(Clone)]
 #[cfg_attr(feature = "serde-edits", derive(Serialize, Deserialize))]
 #[cfg_attr(
+    feature = "serde-edits",
+    serde(try_from = "crate::yaml::snapshot::Snapshot")
+)]
+#[cfg_attr(
     feature = "musli02",
-    derive(musli_core02::Encode, musli_core02::Decode),
+    derive(musli_core02::Encode),
     musli(crate = musli_core02)
 )]
 pub struct Document {
@@ -123,12 +127,10 @@ impl Document {
     /// unspecified behavior, such as it referencing a random value in the other
     /// document.
     ///
-    /// # Panics
+    /// The identifier of a value which has been removed reads as null, unless
+    /// it has been given to a value added since.
     ///
-    /// Values constructed from identifiers might cause panics if used
-    /// incorrectly, such as when it refers to a value which has been deleted.
-    ///
-    /// ```should_panic
+    /// ```
     /// use anyhow::Context;
     /// use nondestructive::yaml;
     ///
@@ -146,8 +148,7 @@ impl Document {
     /// let mut root = doc.as_mut().into_mapping_mut().context("missing mapping")?;
     /// assert!(root.remove("second"));
     ///
-    /// // This will panic:
-    /// let _ = doc.value(id).as_mapping();
+    /// assert!(doc.value(id).is_null());
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     ///
@@ -175,7 +176,7 @@ impl Document {
     #[must_use]
     #[inline]
     pub fn value(&self, id: Id) -> Value<'_> {
-        Value::new(&self.data, id)
+        Value::new(&self.data, self.data.value_id(id))
     }
 
     /// Get the given value mutably.
@@ -184,12 +185,10 @@ impl Document {
     /// unspecified behavior, such as it referencing a random value in the other
     /// document.
     ///
-    /// # Panics
+    /// The identifier of a value which has been removed reads as null and
+    /// changing it does nothing, unless it has been given to a value added since.
     ///
-    /// Values constructed from identifiers might cause panics if used
-    /// incorrectly, such as when it refers to a value which has been deleted.
-    ///
-    /// ```should_panic
+    /// ```
     /// use anyhow::Context;
     /// use nondestructive::yaml;
     ///
@@ -207,8 +206,14 @@ impl Document {
     /// let mut root = doc.as_mut().into_mapping_mut().context("missing mapping")?;
     /// assert!(root.remove("second"));
     ///
-    /// // This will panic:
-    /// let _ = doc.value_mut(id).into_mapping_mut();
+    /// doc.value_mut(id).set_u32(1);
+    ///
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     r"
+    ///     first: 32
+    ///     "
+    /// );
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     ///
@@ -242,6 +247,7 @@ impl Document {
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     pub fn value_mut(&mut self, id: Id) -> ValueMut<'_> {
+        let id = self.data.value_id(id);
         ValueMut::new(&mut self.data, id)
     }
 
@@ -403,14 +409,16 @@ impl fmt::Display for Document {
             write!(string, "{}", Inner(self))?;
             let mut bytes = Vec::new();
 
-            self.write_to(&mut bytes)
-                .expect("Document::write_to should not panic");
+            self.write_to(&mut bytes).map_err(|_| fmt::Error)?;
 
-            debug_assert_eq!(
-                BStr::new(string.as_bytes()),
-                BStr::new(&bytes),
-                "nondestructive_write_to_eq: ensure write_to produces the same output"
-            );
+            // Text which is not UTF-8 is replaced when displayed.
+            if core::str::from_utf8(&bytes).is_ok() {
+                debug_assert_eq!(
+                    BStr::new(string.as_bytes()),
+                    BStr::new(&bytes),
+                    "nondestructive_write_to_eq: ensure write_to produces the same output"
+                );
+            }
 
             return string.fmt(f);
         }

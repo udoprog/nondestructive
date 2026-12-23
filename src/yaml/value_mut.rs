@@ -174,7 +174,7 @@ impl<'a> ValueMut<'a> {
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     pub fn as_mapping_mut(&mut self) -> Option<MappingMut<'_>> {
-        match self.data.raw_mut(self.id) {
+        match self.data.raw(self.id) {
             Raw::Mapping(..) => Some(MappingMut::new(self.data, self.id)),
             _ => None,
         }
@@ -232,7 +232,7 @@ impl<'a> ValueMut<'a> {
     /// ```
     #[must_use]
     pub fn into_mapping_mut(self) -> Option<MappingMut<'a>> {
-        match self.data.raw_mut(self.id) {
+        match self.data.raw(self.id) {
             Raw::Mapping(..) => Some(MappingMut::new(self.data, self.id)),
             _ => None,
         }
@@ -271,7 +271,7 @@ impl<'a> ValueMut<'a> {
     /// # Ok::<_, anyhow::Error>(())
     /// ```
     pub fn as_sequence_mut(&mut self) -> Option<SequenceMut<'_>> {
-        match self.data.raw_mut(self.id) {
+        match self.data.raw(self.id) {
             Raw::Sequence(..) => Some(SequenceMut::new(self.data, self.id)),
             _ => None,
         }
@@ -312,7 +312,7 @@ impl<'a> ValueMut<'a> {
     /// ```
     #[must_use]
     pub fn into_sequence_mut(self) -> Option<SequenceMut<'a>> {
-        match self.data.raw_mut(self.id) {
+        match self.data.raw(self.id) {
             Raw::Sequence(..) => Some(SequenceMut::new(self.data, self.id)),
             _ => None,
         }

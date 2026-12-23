@@ -70,3 +70,34 @@ fn edited_with_id() -> Result<()> {
     assert_eq!(decoded.to_string(), doc.to_string());
     Ok(())
 }
+
+/// Change each byte of a snapshot in turn.
+#[test]
+fn damaged_snapshot() -> Result<()> {
+    let bytes = musli02::storage::to_vec(&yaml::from_slice(INPUT)?)?;
+    let mut damaged = 0;
+
+    for index in 0..bytes.len() {
+        for change in [1, 2, 4, 0x80, 0xff] {
+            let mut bytes = bytes.clone();
+            bytes[index] ^= change;
+
+            let Ok(mut doc) = musli02::storage::from_slice::<yaml::Document>(&bytes) else {
+                damaged += 1;
+                continue;
+            };
+
+            let _ = doc.to_string();
+
+            if let Some(mut root) = doc.as_mut().into_mapping_mut() {
+                root.insert_u32("new", 1);
+                root.remove("a");
+            }
+
+            let _ = doc.to_string();
+        }
+    }
+
+    assert!(damaged > 1000, "{damaged}");
+    Ok(())
+}

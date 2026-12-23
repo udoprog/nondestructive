@@ -292,34 +292,6 @@ impl<'a> Value<'a> {
     ///
     /// [`Document::value`]: crate::yaml::Document::value
     ///
-    /// # Panics
-    ///
-    /// Values constructed from identifiers might cause panics if used
-    /// incorrectly, such as when it refers to a value which has been deleted.
-    ///
-    /// ```should_panic
-    /// use anyhow::Context;
-    /// use nondestructive::yaml;
-    ///
-    /// let mut doc = yaml::from_slice(
-    ///     r"
-    ///     first: 32
-    ///     second: [1, 2, 3]
-    ///     "
-    /// )?;
-    ///
-    /// let root = doc.as_ref().as_mapping().context("missing mapping")?;
-    /// let second = root.get("second").context("missing second")?;
-    /// let id = second.id();
-    ///
-    /// let mut root = doc.as_mut().into_mapping_mut().context("missing mapping")?;
-    /// assert!(root.remove("second"));
-    ///
-    /// // This will panic:
-    /// let _ = doc.value(id).as_mapping();
-    /// # Ok::<_, anyhow::Error>(())
-    /// ```
-    ///
     /// # Examples
     ///
     /// ```

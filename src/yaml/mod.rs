@@ -15,8 +15,7 @@
 //! In particular:
 //! * Input is not required to be UTF-8. [`Document::write_to`] reproduces
 //!   the bytes exactly, but [`Display`][std::fmt::Display] replaces invalid
-//!   UTF-8 with `U+FFFD`, so `to_string()` is lossy for such documents (and
-//!   fails the `nondestructive_write_to_eq` assertion).
+//!   UTF-8 with `U+FFFD`, so `to_string()` is lossy for such documents.
 //! * A byte order mark at the start of the input is not part of any value and
 //!   is written back. Anywhere else it is read as text.
 //! * Anchors (`&a`) and tags (`!!str`, `!foo`) are read as node properties
@@ -144,6 +143,8 @@ mod prefix;
 mod raw;
 
 mod sink;
+#[cfg(any(feature = "serde-edits", feature = "musli02"))]
+mod snapshot;
 
 mod value;
 pub use self::value::{Block, Chomp, Null, Separator, StringKind, Value};

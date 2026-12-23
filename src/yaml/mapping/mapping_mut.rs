@@ -231,7 +231,9 @@ impl<'a> MappingMut<'a> {
 
     /// Drop the trailing `,` once there is no item for it to follow.
     fn reset_trailing(&mut self) {
-        let mapping = self.data.mapping_mut(self.id);
+        let Some(mapping) = self.data.mapping_mut(self.id) else {
+            return;
+        };
 
         if let raw::MappingKind::Inline { trailing, .. } = &mut mapping.kind {
             *trailing &= !mapping.items.is_empty();
@@ -248,6 +250,10 @@ impl<'a> MappingMut<'a> {
 
     /// Insert a value into the mapping.
     fn inner_insert(&mut self, key: &[u8], separator: Separator<'_>, value: Raw) -> Id {
+        if !self.data.contains(self.id) {
+            return self.id;
+        }
+
         let key = self.data.insert_str(key);
 
         if let Some(id) = self
@@ -322,7 +328,10 @@ impl<'a> MappingMut<'a> {
             }),
         );
 
-        self.data.mapping_mut(self.id).items.push(item_id);
+        if let Some(mapping) = self.data.mapping_mut(self.id) {
+            mapping.items.push(item_id);
+        }
+
         value
     }
 
@@ -340,6 +349,10 @@ impl<'a> MappingMut<'a> {
         separator: Separator<'_>,
         value: Raw,
     ) -> Id {
+        if !self.data.contains(self.id) {
+            return self.id;
+        }
+
         // An index at or past the end appends.
         let Some(at) = self.data.mapping(self.id).items.get(index).copied() else {
             return self.inner_insert(key, separator, value);
@@ -433,7 +446,12 @@ impl<'a> MappingMut<'a> {
             }),
         );
 
-        self.data.mapping_mut(self.id).items.insert(index, item_id);
+        if let Some(mapping) = self.data.mapping_mut(self.id) {
+            mapping
+                .items
+                .insert(index.min(mapping.items.len()), item_id);
+        }
+
         value
     }
 
@@ -755,7 +773,10 @@ impl<'a> MappingMut<'a> {
             self.data.take_first_prefix(item, after);
         }
 
-        self.data.mapping_mut(self.id).items.remove(index);
+        if let Some(mapping) = self.data.mapping_mut(self.id) {
+            mapping.items.retain(|&id| id != item);
+        }
+
         self.data.drop(item);
         self.reset_trailing();
         self.data.settle_root(self.id);
@@ -790,13 +811,15 @@ impl<'a> MappingMut<'a> {
     /// ```
     pub fn clear(&mut self) {
         self.data.clear_rest(self.id);
-        let mut items = mem::take(&mut self.data.mapping_mut(self.id).items);
+        let items = self
+            .data
+            .mapping_mut(self.id)
+            .map(|raw| mem::take(&mut raw.items));
 
-        for item in items.drain(..) {
+        for item in items.unwrap_or_default() {
             self.data.drop(item);
         }
 
-        self.data.mapping_mut(self.id).items = items;
         self.reset_trailing();
         self.data.settle_root(self.id);
     }

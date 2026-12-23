@@ -4,6 +4,7 @@ use core::mem;
 use core::num::NonZeroUsize;
 
 use alloc::boxed::Box;
+use alloc::vec::Vec;
 
 use std::collections::hash_map::{self, HashMap};
 
@@ -75,7 +76,11 @@ impl<'de> Deserialize<'de> for StringId {
                 let mut out = [0u8; 16];
 
                 for (o, pair) in out.iter_mut().zip(v.as_bytes().chunks_exact(2)) {
-                    let (Some(hi), Some(lo)) = (digit(pair[0]), digit(pair[1])) else {
+                    let &[hi, lo] = pair else {
+                        return Err(invalid());
+                    };
+
+                    let (Some(hi), Some(lo)) = (digit(hi), digit(lo)) else {
                         return Err(invalid());
                     };
 
@@ -216,6 +221,9 @@ impl fmt::Debug for Hex<'_> {
 pub struct Id(NonZeroUsize);
 
 impl Id {
+    /// An identifier which no value has.
+    const MISSING: Self = Self(NonZeroUsize::MAX);
+
     #[inline]
     fn get(self) -> usize {
         self.0.get().wrapping_sub(1)
@@ -240,7 +248,48 @@ pub(crate) struct Entry {
     layout: raw::Layout,
 }
 
-/// Strings cache.
+/// Read in place of a value which does not exist.
+static MISSING: Entry = Entry {
+    raw: raw::Raw::Null(raw::Null::Empty),
+    layout: raw::Layout {
+        prefix: StringId([0; 16]),
+        parent: None,
+    },
+};
+
+static MISSING_SEQUENCE: raw::Sequence = raw::Sequence {
+    indent: 0,
+    kind: raw::SequenceKind::Mapping,
+    items: Vec::new(),
+};
+
+static MISSING_MAPPING: raw::Mapping = raw::Mapping {
+    indent: 0,
+    kind: raw::MappingKind::Mapping,
+    items: Vec::new(),
+};
+
+static MISSING_SEQUENCE_ITEM: raw::SequenceItem = raw::SequenceItem {
+    value: Id::MISSING,
+    separator_prefix: StringId([0; 16]),
+};
+
+static MISSING_MAPPING_ITEM: raw::MappingItem = raw::MappingItem {
+    key: raw::String {
+        kind: raw::RawStringKind::Bare,
+        id: StringId([0; 16]),
+        original: StringId([0; 16]),
+    },
+    value: Id::MISSING,
+    separator_prefix: StringId([0; 16]),
+    key_only: false,
+    key_node: None,
+};
+
+/// The values of a document and the text they are written as.
+///
+/// An [`Id`] can be of a value which has been removed. Reading it gives an
+/// empty null without a parent, and changing it does nothing.
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "serde-edits", derive(Serialize, Deserialize))]
 #[cfg_attr(
@@ -251,6 +300,10 @@ pub(crate) struct Entry {
 pub(crate) struct Data {
     #[cfg_attr(feature = "musli02", musli(with = musli02::strings))]
     strings: HashMap<StringId, Box<[u8]>>,
+    #[cfg_attr(
+        feature = "serde-edits",
+        serde(deserialize_with = "deserialize_entries")
+    )]
     #[cfg_attr(feature = "musli02", musli(with = musli02::entries))]
     slab: slab::Slab<Entry>,
     /// Whitespace and comments after the root value, empty if unset.
@@ -271,11 +324,7 @@ impl Data {
     #[inline]
     #[must_use]
     pub(crate) fn str(&self, id: StringId) -> &BStr {
-        let Some(string) = self.strings.get(&id) else {
-            panic!("missing string with id {id}");
-        };
-
-        BStr::new(string.as_ref())
+        BStr::new(self.strings.get(&id).map_or(&[][..], |string| &**string))
     }
 
     /// Insert a string into the string cache.
@@ -308,12 +357,28 @@ impl Data {
     }
 
     #[inline]
-    pub(crate) fn layout(&self, id: Id) -> &raw::Layout {
-        if let Some(raw) = self.slab.get(id.get()) {
-            return &raw.layout;
-        }
+    fn entry(&self, id: Id) -> &Entry {
+        self.slab.get(id.get()).unwrap_or(&MISSING)
+    }
 
-        panic!("expected layout at {id}")
+    /// Test if the value `id` exists.
+    #[inline]
+    pub(crate) fn contains(&self, id: Id) -> bool {
+        self.slab.contains(id.get())
+    }
+
+    /// Fit an identifier from outside of the document, which can be of
+    /// something other than a value once its value has been removed.
+    pub(crate) fn value_id(&self, id: Id) -> Id {
+        match self.raw(id) {
+            raw::Raw::MappingItem(..) | raw::Raw::SequenceItem(..) => Id::MISSING,
+            _ => id,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn layout(&self, id: Id) -> &raw::Layout {
+        &self.entry(id).layout
     }
 
     #[inline]
@@ -346,107 +411,94 @@ impl Data {
 
     #[inline]
     pub(crate) fn pair(&self, id: Id) -> (&raw::Raw, &raw::Layout) {
-        if let Some(raw) = self.slab.get(id.get()) {
-            return (&raw.raw, &raw.layout);
-        }
-
-        panic!("expected raw at {id}")
+        let entry = self.entry(id);
+        (&entry.raw, &entry.layout)
     }
 
     #[inline]
     pub(crate) fn raw(&self, id: Id) -> &raw::Raw {
-        if let Some(raw) = self.slab.get(id.get()) {
-            return &raw.raw;
-        }
-
-        panic!("expected raw at {id}")
-    }
-
-    #[inline]
-    pub(crate) fn raw_mut(&mut self, id: Id) -> &mut raw::Raw {
-        if let Some(raw) = self.slab.get_mut(id.get()) {
-            return &mut raw.raw;
-        }
-
-        panic!("expected raw at {id}")
+        &self.entry(id).raw
     }
 
     #[inline]
     pub(crate) fn sequence(&self, id: Id) -> &raw::Sequence {
-        if let Some(Entry {
-            raw: raw::Raw::Sequence(raw),
-            ..
-        }) = self.slab.get(id.get())
-        {
-            return raw;
+        match self.raw(id) {
+            raw::Raw::Sequence(raw) => raw,
+            _ => &MISSING_SEQUENCE,
         }
-
-        panic!("expected sequence at {id}")
     }
 
     #[inline]
-    pub(crate) fn sequence_mut(&mut self, id: Id) -> &mut raw::Sequence {
-        if let Some(Entry {
-            raw: raw::Raw::Sequence(raw),
-            ..
-        }) = self.slab.get_mut(id.get())
-        {
-            return raw;
+    pub(crate) fn sequence_mut(&mut self, id: Id) -> Option<&mut raw::Sequence> {
+        match &mut self.slab.get_mut(id.get())?.raw {
+            raw::Raw::Sequence(raw) => Some(raw),
+            _ => None,
         }
-
-        panic!("expected sequence at {id}")
     }
 
     #[inline]
     pub(crate) fn mapping(&self, id: Id) -> &raw::Mapping {
-        if let Some(Entry {
-            raw: raw::Raw::Mapping(raw),
-            ..
-        }) = self.slab.get(id.get())
-        {
-            return raw;
+        match self.raw(id) {
+            raw::Raw::Mapping(raw) => raw,
+            _ => &MISSING_MAPPING,
         }
+    }
 
-        panic!("expected mapping at {id}")
+    #[inline]
+    pub(crate) fn mapping_mut(&mut self, id: Id) -> Option<&mut raw::Mapping> {
+        match &mut self.slab.get_mut(id.get())?.raw {
+            raw::Raw::Mapping(raw) => Some(raw),
+            _ => None,
+        }
     }
 
     #[inline]
     pub(crate) fn sequence_item(&self, id: Id) -> &raw::SequenceItem {
-        if let Some(Entry {
-            raw: raw::Raw::SequenceItem(raw),
-            ..
-        }) = self.slab.get(id.get())
-        {
-            return raw;
+        match self.raw(id) {
+            raw::Raw::SequenceItem(raw) => raw,
+            _ => &MISSING_SEQUENCE_ITEM,
         }
-
-        panic!("expected sequence item at {id}")
     }
 
     #[inline]
     pub(crate) fn mapping_item(&self, id: Id) -> &raw::MappingItem {
-        if let Some(Entry {
-            raw: raw::Raw::MappingItem(raw),
-            ..
-        }) = self.slab.get(id.get())
-        {
-            return raw;
+        match self.raw(id) {
+            raw::Raw::MappingItem(raw) => raw,
+            _ => &MISSING_MAPPING_ITEM,
         }
-
-        panic!("expected mapping item at {id}")
     }
 
-    #[inline]
-    pub(crate) fn mapping_mut(&mut self, id: Id) -> &mut raw::Mapping {
-        if let Some(Entry {
-            raw: raw::Raw::Mapping(raw),
-            ..
-        }) = self.slab.get_mut(id.get())
-        {
-            return raw;
-        }
+    /// Test if a string exists.
+    #[cfg(any(feature = "serde-edits", feature = "musli02"))]
+    pub(crate) fn has_str(&self, id: StringId) -> bool {
+        self.strings.contains_key(&id)
+    }
 
-        panic!("expected mapping at {id}")
+    /// Test if the string of the suffix exists.
+    #[cfg(any(feature = "serde-edits", feature = "musli02"))]
+    pub(crate) fn has_suffix(&self) -> bool {
+        self.suffix.is_none_or(|id| self.has_str(id))
+    }
+
+    /// An upper bound for the length of a line in the document.
+    #[cfg(any(feature = "serde-edits", feature = "musli02"))]
+    pub(crate) fn text_len(&self) -> usize {
+        let strings = self.strings.values().map(|string| string.len());
+
+        // Equal prefixes are stored once.
+        let entries = self
+            .slab
+            .iter()
+            .map(|(_, entry)| self.str(entry.layout.prefix).len().saturating_add(8));
+
+        strings.chain(entries).fold(0, usize::saturating_add)
+    }
+
+    /// Remove every value which is not in `ids`.
+    #[cfg(any(feature = "serde-edits", feature = "musli02"))]
+    pub(crate) fn retain(&mut self, ids: &std::collections::HashSet<Id>) {
+        self.slab
+            .retain(|index, _| ids.contains(&Id(NonZeroUsize::MIN.saturating_add(index))));
     }
 
     /// Insert a raw value and return its identifier.
@@ -456,8 +508,7 @@ impl Data {
             raw,
             layout: raw::Layout { prefix, parent },
         });
-        let index = NonZeroUsize::new(index.wrapping_add(1)).expect("ran out of ids");
-        Id(index)
+        Id(NonZeroUsize::MIN.saturating_add(index))
     }
 
     /// Drop a value recursively.
@@ -480,8 +531,7 @@ impl Data {
                 }
             }
             raw::Raw::MappingItem(raw) => {
-                let item = self.slab.remove(raw.value.get());
-                self.drop_kind(item.raw);
+                self.drop(raw.value);
 
                 if let Some(key) = raw.key_node {
                     self.drop(key);
@@ -493,8 +543,7 @@ impl Data {
                 }
             }
             raw::Raw::SequenceItem(raw) => {
-                let item = self.slab.remove(raw.value.get());
-                self.drop_kind(item.raw);
+                self.drop(raw.value);
             }
             _ => {}
         }
@@ -526,18 +575,36 @@ impl Data {
             value.layout.parent = Some(parent);
         }
     }
-
-    /// Replace with indentation.
-    pub(crate) fn replace_with(&mut self, id: Id, prefix: StringId, raw: raw::Raw) {
-        let Some(value) = self.slab.get_mut(id.get()) else {
-            return;
-        };
-
-        value.layout.prefix = prefix;
-        let removed = mem::replace(&mut value.raw, raw);
-        self.drop_kind(removed);
-    }
 }
+
+/// Collect decoded entries, or return `None` for an index so far beyond the
+/// number of entries that making room for it would take too much memory.
+#[cfg(any(feature = "serde-edits", feature = "musli02"))]
+fn collect_entries<I>(entries: I) -> Option<slab::Slab<Entry>>
+where
+    I: ExactSizeIterator<Item = (usize, Entry)>,
+{
+    let max = entries
+        .len()
+        .saturating_mul(1 << 10)
+        .saturating_add(1 << 20);
+
+    entries
+        .map(|(index, entry)| (index <= max).then_some((index, entry)))
+        .collect()
+}
+
+#[cfg(feature = "serde-edits")]
+fn deserialize_entries<'de, D>(deserializer: D) -> Result<slab::Slab<Entry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries = HashMap::<usize, Entry>::deserialize(deserializer)?;
+    collect_entries(entries.into_iter()).ok_or_else(|| serde::de::Error::custom(BAD_INDEX))
+}
+
+#[cfg(any(feature = "serde-edits", feature = "musli02"))]
+const BAD_INDEX: &str = "damaged document: index of value out of range";
 
 /// Field codecs for [`Data`] which musli-core has no impls for.
 #[cfg(feature = "musli02")]
@@ -603,9 +670,9 @@ mod musli02 {
 
         use musli_core02::de::{EntryDecoder, MapDecoder};
         use musli_core02::en::{EntryEncoder, MapEncoder};
-        use musli_core02::{Allocator, Decode, Decoder, Encode, Encoder};
+        use musli_core02::{Allocator, Context, Decode, Decoder, Encode, Encoder};
 
-        use crate::yaml::data::Entry;
+        use crate::yaml::data::{collect_entries, Entry, BAD_INDEX};
 
         pub(crate) fn encode<E, M>(slab: &slab::Slab<Entry>, encoder: E) -> Result<(), E::Error>
         where
@@ -631,6 +698,8 @@ mod musli02 {
             A: Allocator,
             Entry: Decode<'de, M, A>,
         {
+            let cx = decoder.cx();
+
             decoder.decode_map(|map| {
                 let mut entries = Vec::new();
 
@@ -640,7 +709,7 @@ mod musli02 {
                     entries.push((index, entry));
                 }
 
-                Ok(entries.into_iter().collect())
+                collect_entries(entries.into_iter()).ok_or_else(|| cx.message(BAD_INDEX))
             })
         }
     }

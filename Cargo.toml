@@ -40,6 +40,16 @@ alloc = ["musli-core02?/alloc"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(doc_cfg, nondestructive_write_to_eq)'] }
 
+[lints.clippy]
+expect_used = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
+
 [[example]]
 name = "load"
 required-features = ["yaml"]

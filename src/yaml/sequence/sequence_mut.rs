@@ -17,26 +17,18 @@ impl Data {
     /// is kept after the prefix of `removed`.
     pub(crate) fn take_first_prefix(&mut self, removed: Id, next: Id) {
         let next_prefix = self.prefix(next);
+        let line = memchr::memchr(raw::NEWLINE, next_prefix)
+            .and_then(|n| next_prefix.get(n.checked_add(1)?..))
+            .unwrap_or_default();
 
-        let rest = match next_prefix.iter().position(|&b| b == b'\n') {
-            Some(n) => {
-                let rest = &next_prefix[n + 1..];
-                let ws = rest
-                    .iter()
-                    .take_while(|&&b| matches!(b, b' ' | b'\t'))
-                    .count();
-                &rest[ws..]
-            }
-            None => &[][..],
-        };
-
-        let mut prefix = Vec::new();
-        prefix.extend_from_slice(self.prefix(removed));
-        prefix.extend_from_slice(rest);
+        let ws = line
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let rest = line.get(ws..).unwrap_or_default();
+        let prefix = [self.prefix(removed), rest].concat();
         let prefix = self.insert_str(prefix);
-
-        let raw = mem::replace(self.raw_mut(next), Raw::Null(raw::Null::Empty));
-        self.replace_with(next, prefix, raw);
+        self.set_prefix(next, prefix);
     }
 
     /// Prefix for an item appended to a flow collection whose first and last
@@ -73,20 +65,19 @@ impl Data {
     /// when the prefix is reused for a new item.
     pub(crate) fn line_prefix(&mut self, prefix: StringId) -> Option<StringId> {
         let prefix = self.str(prefix);
-        let n = prefix.iter().rposition(|&b| b == b'\n')?;
-
-        let start = if n > 0 && prefix[n - 1] == b'\r' {
-            n - 1
+        let n = memchr::memrchr(raw::NEWLINE, prefix)?;
+        let (before, line) = prefix.split_at_checked(n)?;
+        let start = if before.ends_with(b"\r") {
+            n.checked_sub(1)?
         } else {
             n
         };
 
-        let indent = prefix[n + 1..]
-            .iter()
-            .take_while(|&&b| matches!(b, b' ' | b'\t'))
-            .count();
+        let ws = line.iter().skip(1);
+        let ws = ws.take_while(|b| matches!(b, b' ' | b'\t')).count();
+        let end = n.checked_add(1)?.checked_add(ws)?;
 
-        let prefix = prefix[start..n + 1 + indent].to_vec();
+        let prefix = prefix.get(start..end)?.to_vec();
         Some(self.insert_str(prefix))
     }
 }
@@ -267,7 +258,9 @@ impl<'a> SequenceMut<'a> {
 
     /// Drop the trailing `,` once there is no item for it to follow.
     fn reset_trailing(&mut self) {
-        let sequence = self.data.sequence_mut(self.id);
+        let Some(sequence) = self.data.sequence_mut(self.id) else {
+            return;
+        };
 
         if let raw::SequenceKind::Inline { trailing, .. } = &mut sequence.kind {
             *trailing &= !sequence.items.is_empty();
@@ -294,6 +287,10 @@ impl<'a> SequenceMut<'a> {
 
     /// Push a value on the sequence.
     fn inner_push(&mut self, separator: Separator, value: Raw) -> Id {
+        if !self.data.contains(self.id) {
+            return self.id;
+        }
+
         let sequence = self.data.sequence(self.id);
 
         let (item_prefix, flow) = if let raw::SequenceKind::Inline { suffix, .. } = sequence.kind {
@@ -340,7 +337,11 @@ impl<'a> SequenceMut<'a> {
                 separator_prefix,
             }),
         );
-        self.data.sequence_mut(self.id).items.push(item_id);
+
+        if let Some(sequence) = self.data.sequence_mut(self.id) {
+            sequence.items.push(item_id);
+        }
+
         value
     }
 
@@ -351,6 +352,10 @@ impl<'a> SequenceMut<'a> {
     /// separators (flow) of its neighbours, while comments stay with the item
     /// they precede.
     fn inner_insert(&mut self, index: usize, separator: Separator, value: Raw) -> Id {
+        if !self.data.contains(self.id) {
+            return self.id;
+        }
+
         let sequence = self.data.sequence(self.id);
 
         // An index at or past the end appends.
@@ -444,7 +449,12 @@ impl<'a> SequenceMut<'a> {
             }),
         );
 
-        self.data.sequence_mut(self.id).items.insert(index, item_id);
+        if let Some(sequence) = self.data.sequence_mut(self.id) {
+            sequence
+                .items
+                .insert(index.min(sequence.items.len()), item_id);
+        }
+
         value
     }
 
@@ -644,7 +654,10 @@ impl<'a> SequenceMut<'a> {
             self.data.take_first_prefix(item, after);
         }
 
-        self.data.sequence_mut(self.id).items.remove(index);
+        if let Some(sequence) = self.data.sequence_mut(self.id) {
+            sequence.items.retain(|&id| id != item);
+        }
+
         self.data.drop(item);
         self.reset_trailing();
         self.data.settle_root(self.id);
@@ -678,13 +691,15 @@ impl<'a> SequenceMut<'a> {
     /// ```
     pub fn clear(&mut self) {
         self.data.clear_rest(self.id);
-        let mut items = mem::take(&mut self.data.sequence_mut(self.id).items);
+        let items = self
+            .data
+            .sequence_mut(self.id)
+            .map(|raw| mem::take(&mut raw.items));
 
-        for item in items.drain(..) {
+        for item in items.unwrap_or_default() {
             self.data.drop(item);
         }
 
-        self.data.sequence_mut(self.id).items = items;
         self.reset_trailing();
         self.data.settle_root(self.id);
     }

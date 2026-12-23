@@ -1,4 +1,5 @@
 #![cfg(feature = "alloc")]
+#![allow(clippy::string_slice, clippy::unreachable)]
 
 mod actions;
 mod block;
@@ -17,6 +18,7 @@ mod null;
 mod number;
 mod pretty;
 mod random_edits;
+mod removed;
 mod round_trip;
 mod sequence;
 mod serde;

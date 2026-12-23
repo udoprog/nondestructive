@@ -49,7 +49,7 @@ pub(crate) fn resolve(string: &[u8]) -> Option<RawNumberHint> {
     let int = digits(unsigned);
 
     if int == unsigned.len() {
-        if int == 0 || (int > 1 && unsigned[0] == b'0') {
+        if int == 0 || matches!(unsigned, [b'0', _, ..]) {
             return None;
         }
 
@@ -60,13 +60,13 @@ pub(crate) fn resolve(string: &[u8]) -> Option<RawNumberHint> {
         });
     }
 
-    let mut rest = &unsigned[int..];
+    let mut rest = unsigned.get(int..).unwrap_or_default();
     let mut mantissa = int;
 
     if let [b'.', tail @ ..] = rest {
         let fraction = digits(tail);
-        mantissa += fraction;
-        rest = &tail[fraction..];
+        mantissa = mantissa.saturating_add(fraction);
+        rest = tail.get(fraction..).unwrap_or_default();
     }
 
     if mantissa == 0 {
@@ -81,7 +81,7 @@ pub(crate) fn resolve(string: &[u8]) -> Option<RawNumberHint> {
             return None;
         }
 
-        rest = &tail[exponent..];
+        rest = tail.get(exponent..).unwrap_or_default();
     }
 
     rest.is_empty().then_some(serde_hint::F64)
