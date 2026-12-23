@@ -20,12 +20,21 @@ exclude = [
 
 [features]
 default = ["std", "yaml", "toml"]
-yaml = ["std"]
-toml = ["std"]
-serde = ["dep:serde", "bstr/serde"]
-serde-edits = ["std", "dep:serde", "bstr/serde", "serde?/derive", "slab/serde"]
+yaml = [
+    "std",
+    "dep:bstr",
+    "dep:itoa",
+    "dep:lexical-core",
+    "dep:memchr",
+    "dep:ryu",
+    "dep:slab",
+    "dep:twox-hash",
+]
+toml = ["std", "dep:ryu"]
+serde = ["dep:serde", "bstr?/serde"]
+serde-edits = ["std", "dep:serde", "bstr?/serde", "serde?/derive", "slab?/serde"]
 musli02 = ["dep:musli-core02"]
-std = ["alloc", "bstr/std", "musli-core02?/std"]
+std = ["alloc", "bstr?/std", "musli-core02?/std"]
 alloc = ["musli-core02?/alloc"]
 
 [lints.rust]
@@ -36,18 +45,19 @@ name = "load"
 required-features = ["yaml"]
 
 [dependencies]
-bstr = { version = "1.4.0", default-features = false }
-itoa = "1.0.6"
-lexical-core = { version = "1.0.0", default-features = false, features = ["parse-floats", "parse-integers"] }
-memchr = "2.5.0"
+bstr = { version = "1.4.0", default-features = false, optional = true }
+itoa = { version = "1.0.6", optional = true }
+lexical-core = { version = "1.0.0", default-features = false, features = ["parse-floats", "parse-integers"], optional = true }
+memchr = { version = "2.5.0", optional = true }
 musli-core02 = { package = "musli-core", version = "0.2.0", default-features = false, optional = true }
-ryu = "1.0.13"
+ryu = { version = "1.0.13", optional = true }
 serde = { version = "1.0.160", optional = true }
-slab = "0.4.8"
-twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_128"] }
+slab = { version = "0.4.8", optional = true }
+twox-hash = { version = "2.1.5", default-features = false, features = ["xxhash3_128"], optional = true }
 
 [dev-dependencies]
 anyhow = "1.0.70"
+bstr = "1.4.0"
 musli02 = { package = "musli", version = "0.2.0", features = ["storage"] }
 serde = { version = "1.0.160", features = ["derive"] }
 serde_json = "1.0.140"
