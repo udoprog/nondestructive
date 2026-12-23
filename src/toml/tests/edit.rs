@@ -2220,3 +2220,75 @@ fn inline_table_id() {
         "y = 1\n",
     );
 }
+
+#[test]
+fn insert_string_with_kind() {
+    use crate::toml::StringKind::{Basic, Literal, MultilineBasic, MultilineLiteral};
+
+    edit_ordered(
+        "a = '''\nx''' # a\nb = 1\r\nc = []\n",
+        |doc| {
+            let mut root = root(doc);
+            // The newline after the opening quotes is kept.
+            assert_eq!(
+                root.insert_string_with("a", "y", MultilineBasic),
+                MultilineBasic
+            );
+            assert_eq!(root.insert_string_with_at(1, "n", "z", Literal), Literal);
+            assert_eq!(
+                root.insert_string_with("b", "'''", MultilineLiteral),
+                MultilineBasic
+            );
+
+            let mut c = root.get_into_mut("c").unwrap().into_array_mut().unwrap();
+            assert_eq!(c.push_string_with("\n", Literal), Basic);
+            assert_eq!(c.insert_string_with(0, "x", Literal), Literal);
+        },
+        "a = \"\"\"\ny\"\"\" # a\nn = 'z'\nb = \"\"\"'''\"\"\"\r\nc = ['x', \"\\n\"]\n",
+    );
+}
+
+#[test]
+fn insert_table_array() {
+    // It replaces what is at the key.
+    edit_ordered(
+        "a = 1\n\n[b]\nx = 1\n\n[c]\n",
+        |doc| {
+            let mut root = root(doc);
+            let mut a = root.insert_table_array_at(0, "a");
+            assert!(a.is_empty());
+            a.push_i64(1);
+            assert!(a.is_empty());
+            a.push_table().insert_i64("x", 2);
+            a.insert_table(0).insert_i64("x", 1);
+        },
+        "[[a]]\nx = 1\n\n[[a]]\nx = 2\n\n[b]\nx = 1\n\n[c]\n",
+    );
+
+    // Without tables it has no text.
+    let mut doc = toml::from_slice("[a]\nx = 1\n").unwrap();
+    assert!(root(&mut doc).insert_table_array("a").is_empty());
+    assert_eq!(doc.to_string(), "");
+
+    // Inside of tables with a header, dotted keys and braces.
+    edit_ordered(
+        "[t]\nx.y = 1\n\n[u]\n",
+        |doc| {
+            let mut t = table(doc, &["t"]);
+            t.insert_table_array("a").push_table().insert_i64("k", 1);
+            let mut x = table(doc, &["t", "x"]);
+            x.insert_table_array("b").push_table().insert_i64("k", 2);
+        },
+        "[t]\nx.y = 1\n\n[[t.x.b]]\nk = 2\n\n[[t.a]]\nk = 1\n\n[u]\n",
+    );
+    edit_ordered(
+        "t = { a = 1 }\n",
+        |doc| {
+            let mut t = table(doc, &["t"]);
+            let mut b = t.insert_table_array_at(0, "b");
+            b.push_table().insert_i64("k", 1);
+            b.push_table().insert_i64("k", 2);
+        },
+        "t = { b = [{ k = 1 }, { k = 2 }], a = 1 }\n",
+    );
+}

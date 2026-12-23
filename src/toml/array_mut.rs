@@ -2,7 +2,7 @@ use core::fmt;
 
 use crate::toml::data::{Data, Id, Raw};
 use crate::toml::edit;
-use crate::toml::{Array, Datetime, TableMut, ValueMut};
+use crate::toml::{Array, Datetime, StringKind, TableMut, ValueMut};
 
 /// A mutable array, either an inline array or an array of tables.
 ///
@@ -312,6 +312,55 @@ impl<'a> ArrayMut<'a> {
     {
         let raw = edit::new_string(string.as_ref());
         self.data.insert_element(self.id, index, raw);
+    }
+
+    /// Push a string written as `kind`, returning the kind it is written as.
+    ///
+    /// A string which `kind` cannot hold is written as another, see
+    /// [`ValueMut::set_string_kind`]. Does nothing to an array of tables.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml::{self, StringKind};
+    ///
+    /// let mut doc = toml::from_slice("a = ['x']")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")?.into_array_mut()).context("missing a")?;
+    /// assert_eq!(a.push_string_with("y", StringKind::Literal), StringKind::Literal);
+    /// assert_eq!(a.push_string_with("it's", StringKind::Literal), StringKind::Basic);
+    /// assert_eq!(doc.to_string(), "a = ['x', 'y', \"it's\"]");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn push_string_with<S>(&mut self, string: S, kind: StringKind) -> StringKind
+    where
+        S: AsRef<str>,
+    {
+        self.insert_string_with(usize::MAX, string, kind)
+    }
+
+    /// Like [`ArrayMut::push_string_with`], but inserts at `index`, or at the
+    /// end if `index` is past it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml::{self, StringKind};
+    ///
+    /// let mut doc = toml::from_slice("a = ['x']")?;
+    /// let mut a = doc.as_mut().into_table_mut().and_then(|t| t.get_into_mut("a")?.into_array_mut()).context("missing a")?;
+    /// a.insert_string_with(0, "w", StringKind::Literal);
+    /// assert_eq!(doc.to_string(), "a = ['w', 'x']");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_string_with<S>(&mut self, index: usize, string: S, kind: StringKind) -> StringKind
+    where
+        S: AsRef<str>,
+    {
+        let (raw, kind) = self.data.new_string_kind(None, string.as_ref(), kind);
+        self.data.insert_element(self.id, index, raw);
+        kind
     }
 
     push! {

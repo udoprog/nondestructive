@@ -299,25 +299,9 @@ impl<'a> ValueMut<'a> {
     where
         S: AsRef<str>,
     {
-        let lead = match self.data.get(self.id) {
-            Some(Raw::String {
-                kind: StringKind::MultilineBasic | StringKind::MultilineLiteral,
-                raw,
-                ..
-            }) => match raw.get(3..) {
-                Some(rest) if rest.starts_with('\n') => Some("\n"),
-                Some(rest) if rest.starts_with("\r\n") => Some("\r\n"),
-                _ => None,
-            },
-            _ => None,
-        };
-
-        let raw = edit::new_string_kind(string.as_ref(), kind, lead, self.data.newline());
-
-        let kind = match &raw {
-            Raw::String { kind, .. } => *kind,
-            _ => StringKind::Basic,
-        };
+        let (raw, kind) = self
+            .data
+            .new_string_kind(Some(self.id), string.as_ref(), kind);
 
         self.id = self.data.set(self.id, raw);
         kind

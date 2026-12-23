@@ -310,7 +310,7 @@ impl State {
     }
 
     fn edit_table(&mut self, path: &[Step]) {
-        let op = self.rng.below(14);
+        let op = self.rng.below(15);
 
         let table = table_at(&mut self.doc, path);
         let len = table.len();
@@ -415,7 +415,15 @@ impl State {
                     }
                 }
             }
-            11 | 12 => self.move_entry(path, &key, index, &other),
+            11 => {
+                let mut array = table.insert_table_array_at(index, &key);
+                array.push_table().insert_i64(&other, n);
+                array.insert_table(0).insert_i64("a", n);
+                let mut first = Node::table();
+                first.insert("a", Node::Int(n));
+                node.insert(&key, Node::Array(alloc::vec![first, child]));
+            }
+            12 | 13 => self.move_entry(path, &key, index, &other),
             _ => self.edit_removed(path, &key, &other),
         }
     }

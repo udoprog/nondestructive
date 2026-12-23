@@ -3,7 +3,7 @@ use core::ops::Range;
 
 use crate::toml::data::{Data, Id, Raw};
 use crate::toml::edit;
-use crate::toml::{ArrayMut, Datetime, Entry, Error, Table, ValueMut};
+use crate::toml::{ArrayMut, Datetime, Entry, Error, StringKind, Table, ValueMut};
 
 /// A mutable table, from a `[table]` header, dotted keys or an inline table.
 ///
@@ -639,6 +639,69 @@ impl<'a> TableMut<'a> {
         insert_string, insert_string_at, &str, edit::new_string, "\"x\"", "\\\"x\\\""
     }
 
+    /// Insert a string written as `kind`, returning the kind it is written
+    /// as.
+    ///
+    /// A string which `kind` cannot hold is written as another, see
+    /// [`ValueMut::set_string_kind`]. An existing value written as text is
+    /// replaced where it is, anything else at `key` is removed first.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml::{self, StringKind};
+    ///
+    /// let mut doc = toml::from_slice("a = 1 # a\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// assert_eq!(root.insert_string_with("b", r"C:\x", StringKind::Literal), StringKind::Literal);
+    /// assert_eq!(root.insert_string_with("c", "it's", StringKind::Literal), StringKind::Basic);
+    /// assert_eq!(doc.to_string(), "a = 1 # a\nb = 'C:\\x'\nc = \"it's\"\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_string_with<K, S>(&mut self, key: K, string: S, kind: StringKind) -> StringKind
+    where
+        K: AsRef<str>,
+        S: AsRef<str>,
+    {
+        self.insert_string_with_at(usize::MAX, key, string, kind)
+    }
+
+    /// Like [`TableMut::insert_string_with`], but inserts at `index` of the
+    /// table's keys, or at the end if `index` is past it.
+    ///
+    /// See [`TableMut::insert_string_at`] for where it is written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml::{self, StringKind};
+    ///
+    /// let mut doc = toml::from_slice("a = 1\nc = 3 # c\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_string_with_at(1, "b", "x", StringKind::Literal);
+    /// assert_eq!(doc.to_string(), "a = 1\nb = 'x'\nc = 3 # c\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_string_with_at<K, S>(
+        &mut self,
+        index: usize,
+        key: K,
+        string: S,
+        kind: StringKind,
+    ) -> StringKind
+    where
+        K: AsRef<str>,
+        S: AsRef<str>,
+    {
+        let key = key.as_ref();
+        let existing = self.data.entry(self.id, key);
+        let (raw, kind) = self.data.new_string_kind(existing, string.as_ref(), kind);
+        self.data.insert_value(self.id, index, key, raw);
+        kind
+    }
+
     insert! {
         /// Insert a boolean.
         insert_bool, insert_bool_at, bool, Raw::Bool, "true", "true"
@@ -908,6 +971,68 @@ impl<'a> TableMut<'a> {
             .unwrap_or(Id::DANGLING);
 
         TableMut::new(self.data, id)
+    }
+
+    /// Insert an empty array of tables, whose tables are written with
+    /// `[[header]]`s. In an inline table, an inline array is inserted
+    /// instead.
+    ///
+    /// Anything at `key` is removed first. An array of tables is only written
+    /// through the tables in it, see [`ArrayMut::push_table`], so one which
+    /// stays empty is gone once the document is parsed again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[package]\nname = \"foo\"\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// let mut bin = root.insert_table_array("bin");
+    /// bin.push_table().insert_string("name", "a");
+    /// bin.push_table().insert_string("name", "b");
+    /// assert_eq!(
+    ///     doc.to_string(),
+    ///     "[package]\nname = \"foo\"\n\n[[bin]]\nname = \"a\"\n\n[[bin]]\nname = \"b\"\n"
+    /// );
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_table_array<K>(&mut self, key: K) -> ArrayMut<'_>
+    where
+        K: AsRef<str>,
+    {
+        self.insert_table_array_at(usize::MAX, key)
+    }
+
+    /// Insert an empty array of tables at `index` of the table's keys, or at
+    /// the end if `index` is past it.
+    ///
+    /// See [`TableMut::insert_table_array`], and
+    /// [`TableMut::insert_table_at`] for where its headers are written.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use anyhow::Context;
+    /// use nondestructive::toml;
+    ///
+    /// let mut doc = toml::from_slice("[a]\n\n[c]\n")?;
+    /// let mut root = doc.as_mut().into_table_mut().context("missing root")?;
+    /// root.insert_table_array_at(1, "b").push_table().insert_i64("x", 1);
+    /// assert_eq!(doc.to_string(), "[a]\n\n[[b]]\nx = 1\n\n[c]\n");
+    /// # Ok::<_, anyhow::Error>(())
+    /// ```
+    pub fn insert_table_array_at<K>(&mut self, index: usize, key: K) -> ArrayMut<'_>
+    where
+        K: AsRef<str>,
+    {
+        let id = self
+            .data
+            .insert_table_array(self.id, index, key.as_ref())
+            .unwrap_or(Id::DANGLING);
+
+        ArrayMut::new(self.data, id)
     }
 
     /// Insert an empty implicit table: one without text of its own, which

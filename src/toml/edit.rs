@@ -758,6 +758,38 @@ impl Data {
         )
     }
 
+    /// A string to put where `existing` is, with the kind it is written as,
+    /// see [`new_string_kind`]. A multi-line string keeps the newline after
+    /// its opening quotes if the existing one has it.
+    pub(crate) fn new_string_kind(
+        &self,
+        existing: Option<Id>,
+        value: &str,
+        kind: StringKind,
+    ) -> (Raw, StringKind) {
+        let lead = match existing.and_then(|id| self.get(id)) {
+            Some(Raw::String {
+                kind: StringKind::MultilineBasic | StringKind::MultilineLiteral,
+                raw,
+                ..
+            }) => match raw.get(3..) {
+                Some(rest) if rest.starts_with('\n') => Some("\n"),
+                Some(rest) if rest.starts_with("\r\n") => Some("\r\n"),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        let raw = new_string_kind(value, kind, lead, self.newline());
+
+        let kind = match &raw {
+            Raw::String { kind, .. } => *kind,
+            _ => StringKind::Basic,
+        };
+
+        (raw, kind)
+    }
+
     /// Store `raw` at `id`.
     pub(crate) fn replace(&mut self, id: Id, raw: Raw) {
         let table = match &raw {
@@ -1636,6 +1668,26 @@ impl Data {
             },
         });
 
+        self.insert_key(table, index, key, id)?;
+        Some(id)
+    }
+
+    /// Insert an empty array of tables at `key` and `index`, which has no
+    /// text until a table is inserted into it, or an inline array into an
+    /// inline table.
+    pub(crate) fn insert_table_array(&mut self, table: Id, index: usize, key: &str) -> Option<Id> {
+        let (section, _) = self.section_of(table)?;
+
+        if let TableKind::Inline { .. } = self.kind(section)? {
+            return self.insert_value(table, index, key, new_array());
+        }
+
+        if !self.attach(table) {
+            return None;
+        }
+
+        self.remove_entry(table, key, None);
+        let id = self.insert(Raw::TableArray(Vec::new()));
         self.insert_key(table, index, key, id)?;
         Some(id)
     }
